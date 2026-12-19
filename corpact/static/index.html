@@ -357,8 +357,14 @@ function message(n, inSheet=false) {
   acts.push(`<button class="linkbtn" onclick="toggleDetails(this)">Details</button>`);
   const buttons = [];
   if (n.event_id && n.kind === "EXCEPTION" && n.event_status === "EXCEPTION" && !inSheet) buttons.push(`<button class="btn primary" onclick="openEvent('${n.event_id}')">Decide</button>`);
-  const settled = n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)
-    ? `<div class="settled">✓ Since resolved. It is now ${esc(situation({...(EVENTS.find(e=>e.event_id===n.event_id)||{status:n.event_status})})[1].toLowerCase())}.</div>` : "";
+  let settled = "";
+  if (n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)) {
+    const ev = EVENTS.find(e => e.event_id === n.event_id) || {status: n.event_status};
+    const now = {CONFIRMED: `It is scheduled for ${shortDay(ev.ex_date)}`, PARTIALLY_APPLIED: "It has been applied", COMPLETED: "It is done",
+                 ON_HOLD: "It is on hold", CANCELLED: "It was cancelled"}[ev.status] || "";
+    const how = ev.resolution && ev.resolution.source ? `you chose ${srcName(ev.resolution.source)}'s figures` : "confirmed by another source";
+    settled = `<div class="settled">✓ Resolved: ${esc(how)}. ${esc(now)}.</div>`;
+  }
   const sec = (t, a) => a && a.length ? `<dt>${t}</dt><dd><ul>${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></dd>` : "";
   const checks = (d.checks||[]).map(c => `${c.passed ? "✓" : "✗"} ${c.name}${c.detail ? ` (${c.detail})` : ""}`);
   return `<article class="msg">
