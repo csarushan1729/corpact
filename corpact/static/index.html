@@ -107,6 +107,28 @@ select{background:var(--panel2);color:var(--text);border:1px solid var(--line);b
 .live-only{display:none} body.live .live-only{display:inline} body.live .demo-only{display:none}
 #mode.live{background:#10301f;color:var(--ok);border-color:#1d5a39} #mode.demo{background:#262a30;color:#c4ccd6}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px} .dot.up{background:var(--ok)} .dot.down{background:var(--bad)}
+.state{border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:14px 0 10px;background:var(--panel2)}
+.state h3{margin:0 0 6px;font-size:16px} .state p{margin:4px 0;font-size:13.5px;line-height:1.55;color:#d3dbe3}
+.state.bad{border-color:#6d2727;background:#2a1414} .state.warn{border-color:#5a4718;background:#241e10} .state.ok{border-color:#1d5a39;background:#0f241a}
+.picks{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
+.pick{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 14px;border-radius:10px;min-width:170px;background:#16202b;border:1px solid #2f4a66}
+.pick b{font-size:16px} .pick span{font-size:12px;color:var(--muted)} .pick:hover{border-color:var(--accent);background:#1b2a3a}
+.pick.go{border-color:#1d5a39} .pick.undo{border-color:#6d4a17}
+.decision{border:1px dashed var(--line);border-radius:10px;padding:10px 14px;margin:0 0 10px;font-size:13px}
+.decision summary{cursor:pointer;color:var(--accent);margin-top:6px}
+.steps{display:flex;gap:0;margin:16px 0 4px}
+.step{flex:1;display:flex;flex-direction:column;align-items:center;text-align:center;position:relative;color:var(--muted);font-size:12px}
+.step:not(:last-child)::after{content:"";position:absolute;top:13px;left:calc(50% + 16px);right:calc(-50% + 16px);height:2px;background:var(--line)}
+.step.done:not(:last-child)::after{background:#1d5a39}
+.step i{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-style:normal;font-weight:700;border:2px solid var(--line);background:var(--panel);margin-bottom:4px}
+.step.done i{background:#10301f;border-color:var(--ok);color:var(--ok)} .step.cur i{border-color:var(--accent);color:var(--accent)}
+.step.done b,.step.cur b{color:var(--text)} .step.held i{opacity:.5}
+.changed{border:1px solid var(--line);border-radius:10px;padding:8px 14px;background:var(--panel2)} .changed ul,.preview ul{margin:2px 0 6px;padding-left:18px;font-size:12.5px}
+.changed .cat,.preview .cat{font-size:12px;color:#9fb3c8;font-weight:600;margin-top:6px}
+.preview{margin-top:10px;padding:10px 12px;border-radius:8px;background:#0d1a14;border:1px solid #1d5a39;font-size:13px}
+.bad-text{color:#ffb3b3}
+.settled{margin-top:8px;font-size:12px;color:var(--ok)}
+details.tech{margin-top:18px;border-top:1px solid var(--line);padding-top:10px} details.tech summary{cursor:pointer;color:var(--muted);font-size:13px}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2a3a;border:1px solid var(--line);padding:9px 14px;border-radius:8px;display:none;z-index:30}
 </style>
 </head>
@@ -207,9 +229,9 @@ const CHG = new Set(["AMENDED","REVERSED","CANCELLED"]);
 function feedFilter(n){ return FEED==="all" || (FEED==="fixed" && n.kind==="APPLIED") ||
   (FEED==="attention" && ATTN.has(n.kind)) || (FEED==="changes" && CHG.has(n.kind)); }
 function lis(arr){ return (arr||[]).map(x=>`<li>${esc(x)}</li>`).join(""); }
-function renderNote(n) {
+function renderNote(n, inDrawer=false) {
   const d = n.details || {}, compact = ["ANNOUNCED","PENDING","SOURCE_RECOVERED","TEST"].includes(n.kind);
-  const when = (n.at||"").replace("T"," ").slice(5,16);
+  const when = localTime(n.at);
   const fixedHdr = n.kind === "REVERSED" ? "What I undid" : "What I fixed";
   let fixed = "";
   for (const [cat, lines] of Object.entries(d.fixed||{})) {
@@ -219,13 +241,15 @@ function renderNote(n) {
   }
   const checks = d.checks||[], ok = checks.filter(c=>c.passed).length;
   const acts = [];
-  if (n.event_id) acts.push(`<button onclick="openEvent('${n.event_id}')">View event</button>`);
+  if (n.event_id && !inDrawer) acts.push(`<button onclick="openEvent('${n.event_id}')">Open event</button>`);
   if (n.event_id && n.event_applied && ["APPLIED","AMENDED"].includes(n.kind) && ["COMPLETED","PARTIALLY_APPLIED"].includes(n.event_status))
     acts.push(`<button class="undo" onclick="reverseEv('${n.event_id}')">↩ Undo this corporate action</button>`);
   if (n.event_id && n.event_status === "ON_HOLD" && n.kind === "REVERSED")
     acts.push(`<button class="go" onclick="reapplyEv('${n.event_id}')">↻ Re-apply</button>`);
-  if (n.event_id && ["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status) && ATTN.has(n.kind))
-    acts.push(`<button class="go" onclick="openEvent('${n.event_id}')">Resolve…</button>`);
+  if (n.event_id && n.event_status === "EXCEPTION" && ATTN.has(n.kind) && !inDrawer)
+    acts.push(`<button class="go" onclick="openEvent('${n.event_id}')">Decide…</button>`);
+  const settled = n.event_id && ATTN.has(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)
+    ? `<div class="settled">✓ Since resolved — event is now ${esc(n.event_status.replace("_"," ").toLowerCase())}</div>` : "";
   return `<div class="note sev-${n.severity} ${compact?"compact":""}">
     <div class="t"><span class="k k-${n.kind}">${n.kind.replace("_"," ")}</span><span>${esc(n.title)}</span><span class="when">${esc(when)}</span></div>
     ${compact ? `<div class="meta">${esc((d.happened||[])[0]||"")} ${esc((d.impact||[])[0]||"")}</div>` : `
@@ -235,7 +259,7 @@ function renderNote(n) {
     ${checks.length ? `<div class="sec checks"><h5>Verification · ${ok}/${checks.length} checks passed</h5><ul>${
         checks.map(c=>`<li class="${c.passed?"ok":"no"}">${esc(c.name)}${c.detail?` <span class="sub">(${esc(c.detail)})</span>`:""}</li>`).join("")}</ul></div>` : ""}
     ${d.action_needed?.length ? `<div class="sec act"><h5>Action needed</h5><ul>${lis(d.action_needed)}</ul></div>` : ""}`}
-    ${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}
+    ${settled}${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}
   </div>`;
 }
 function renderFeed() {
@@ -337,56 +361,130 @@ function chart(p) {
     <path d="${path("adj_close")}" fill="none" stroke="#4fb3ff" stroke-width="2"/>${lab}</svg>`;
 }
 
+const PHASES = {CASH_DIVIDEND: [["EX","Ex-date","positions, prices, orders, entitlements"],["PAY","Payment","cash credited"]]};
+const fmtDate = d => d ? new Date(d + "T00:00:00").toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"}) : "—";
+const localTime = at => at ? new Date(at).toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"}) : "";
+function daysUntil(d, today){ return Math.round((new Date(d) - new Date(today)) / 86400000); }
+
 async function openEvent(id) {
-  const d = await api("/api/events/" + encodeURIComponent(id)); const e = d.event;
+  const [d, st] = await Promise.all([api("/api/events/" + encodeURIComponent(id)), api("/api/state")]);
+  const e = d.event, today = st.clock;
   const latest = {}; d.notices.forEach(n => latest[n.source] = n);
   const srcs = Object.keys(latest);
-  const fields = [...new Set(["ex_date","record_date","pay_date", ...Object.keys(e.terms), ...srcs.flatMap(s => Object.keys(latest[s].terms))])];
-  const val = (n, f) => ["ex_date","record_date","pay_date"].includes(f) ? n[f] : n.terms[f];
-  const golden = f => ["ex_date","record_date","pay_date"].includes(f) ? e[f] : e.terms[f];
+  const DF = ["ex_date","record_date","pay_date"];
+  const val = (n, f) => DF.includes(f) ? n[f] : n.terms[f];
+  const golden = f => DF.includes(f) ? e[f] : e.terms[f];
+  const fields = [...new Set([...DF, ...Object.keys(e.terms), ...srcs.flatMap(s => Object.keys(latest[s].terms))])];
+  const norm = v => v == null || v === "" ? null : (isNaN(v) ? String(v).toUpperCase() : Number(v));
+  const conflicted = fields.filter(f => new Set(srcs.map(s => norm(val(latest[s], f))).filter(v => v !== null)).size > 1);
+  const fmtVal = (f, v) => f === "amount" || f.endsWith("price") ? "₹" + v : v;
+  const res = e.resolution || {};
+  const hasHold = e.status === "ON_HOLD";
+
+  // ---------- 1. plain-language status + the action that matters
+  const phases = PHASES[e.ca_type] || [["EX", e.ca_type === "MERGER" ? "Effective date" : "Ex-date", "positions, prices, orders"]];
+  const nextPhase = phases.find(p => !e.phases_done.includes(p[0]));
+  const phaseDate = p => p[0] === "PAY" ? (e.pay_date || e.ex_date) : e.ex_date;
+  const choice = s => `<button class="pick" onclick="decide('${e.event_id}','${s}')"><b>${conflicted.map(f => esc(fmtVal(f, val(latest[s], f) ?? "—"))).join(" · ")}</b><span>according to ${esc(s)}${latest[s].tier === 1 ? " (primary)" : ""}</span></button>`;
+  let box;
+  if (e.status === "EXCEPTION" && conflicted.length) {
+    box = `<div class="state bad"><h3>⚠ Your decision is needed</h3>
+      <p>The sources disagree on <b>${conflicted.map(f => f.replace("_"," ")).join(", ")}</b>. Nothing has been applied, and nothing will be until you choose. Which is correct?</p>
+      <div class="picks">${srcs.filter(s => conflicted.some(f => val(latest[s], f) != null)).map(choice).join("")}</div>
+      <p class="sub">Tip: check the exchange filing or the registrar before choosing. Your choice and note are kept in the audit trail.</p></div>`;
+  } else if (e.status === "EXCEPTION") {
+    box = `<div class="state bad"><h3>⚠ Needs attention</h3><p>${esc((e.flags.find(f=>f.type!=="warning")||{}).text || "Processing failed and was rolled back; nothing was changed. See the messages below.")}</p></div>`;
+  } else if (e.status === "PENDING_CONFIRMATION") {
+    const missing = (e.flags.find(f => f.type === "missing") || {}).fields;
+    box = missing ? `<div class="state warn"><h3>⏳ Waiting for details</h3><p>Announced, but not enough detail to process yet: missing <b>${esc(missing.join(", "))}</b>. It completes automatically when another source (e.g. the custodian) sends them.</p></div>`
+      : `<div class="state warn"><h3>⏳ Waiting for confirmation</h3><p>Only <b>${esc(srcs.join(", "))}</b> (a secondary source) has reported this, so it is not trusted yet. It applies automatically once the exchange/custodian or a second vendor confirms.</p>
+        <div class="picks">${srcs.map(s => `<button class="pick" onclick="decide('${e.event_id}','${s}')"><b>Confirm it myself</b><span>use ${esc(s)}'s terms</span></button>`).join("")}</div></div>`;
+  } else if (hasHold) {
+    box = `<div class="state warn"><h3>⏸ On hold — undone by a person</h3><p>${esc(res.note || "")}. Every change was restored. Nothing will happen until you re-apply it.</p>
+      <div class="picks"><button class="pick go" onclick="reapplyEv('${e.event_id}')"><b>↻ Re-apply</b><span>apply it again now</span></button></div></div>`;
+  } else if (e.status === "CANCELLED") {
+    box = `<div class="state"><h3>🚫 Cancelled</h3><p>The issuer/source cancelled this event. ${e.phases_done.length ? "" : "Nothing had been applied."}</p></div>`;
+  } else if (e.status === "CONFIRMED" && nextPhase) {
+    const dd = daysUntil(phaseDate(nextPhase), today);
+    box = `<div class="state ok"><h3>✓ Confirmed — scheduled</h3><p>Nothing has changed yet. <b>${nextPhase[1]} processing runs automatically on ${fmtDate(phaseDate(nextPhase))}</b> ${dd > 0 ? `(in ${dd} day${dd>1?"s":""})` : "(today)"}: ${nextPhase[2]}.</p><div id="pv"><p class="sub">Loading preview of what will change…</p></div></div>`;
+  } else if (e.status === "PARTIALLY_APPLIED") {
+    box = `<div class="state ok"><h3>✓ ${phases[0][1]} done</h3><p>Positions, prices and orders are updated. <b>${nextPhase ? `${nextPhase[1]} (${nextPhase[2]}) runs on ${fmtDate(phaseDate(nextPhase))}.` : ""}</b></p>
+      <div class="picks"><button class="pick undo" onclick="reverseEv('${e.event_id}')"><b>↩ Undo</b><span>restore everything it changed</span></button></div></div>`;
+  } else {
+    box = `<div class="state ok"><h3>✓ Fully applied</h3><p>Everything this event affects has been updated and verified. See "What changed" below.</p>
+      <div class="picks"><button class="pick undo" onclick="reverseEv('${e.event_id}')"><b>↩ Undo</b><span>restore everything it changed</span></button></div></div>`;
+  }
+  // decision summary + change decision (any time a conflict was decided)
+  const decided = res.source || (res.terms && Object.keys(res.terms).length);
+  const decision = decided && !["EXCEPTION","CANCELLED"].includes(e.status) ? `<div class="decision">
+      <span>🧑‍⚖️ <b>Your decision:</b> use ${esc(res.source || JSON.stringify(res.terms))}'s values${res.note ? ` — “${esc(res.note)}”` : ""}</span>
+      <details><summary>Change decision</summary><p class="sub">${e.phases_done.length ? "It has already been applied: changing it undoes the applied version and applies the new one automatically." : "It hasn't been applied yet, so nothing needs undoing."}</p>
+      <div class="picks">${srcs.filter(s => s !== res.source).map(s => `<button class="pick" onclick="decide('${e.event_id}','${s}')"><b>${(conflicted.length ? conflicted : ["terms"]).map(f => esc(f === "terms" ? "their terms" : fmtVal(f, val(latest[s], f) ?? "—"))).join(" · ")}</b><span>switch to ${esc(s)}</span></button>`).join("")}</div></details></div>` : "";
+
+  // ---------- 2. timeline
+  const firstSeen = d.notices.length ? d.notices[0].received_at.slice(0,10) : null;
+  const stepsData = [["Announced", firstSeen, true],
+    ["Confirmed", null, !["PENDING_CONFIRMATION","EXCEPTION"].includes(e.status) || e.phases_done.length > 0],
+    ...phases.map(p => [p[1], phaseDate(p), e.phases_done.includes(p[0])])];
+  const timeline = `<div class="steps">${stepsData.map(([label, date, done], i) => {
+      const cur = !done && (i === 0 || stepsData[i-1][2]);
+      return `<div class="step ${done ? "done" : cur ? "cur" : ""} ${hasHold && i > 1 ? "held" : ""}"><i>${done ? "✓" : i+1}</i><b>${label}</b><span>${date ? fmtDate(date) : ""}</span></div>`; }).join("")}</div>`;
+
+  // ---------- 3. what changed (from the latest APPLIED messages)
+  const appliedMsgs = d.notifications.filter(n => n.kind === "APPLIED" && n.id > Math.max(0, ...d.notifications.filter(x => x.kind === "REVERSED").map(x => x.id)));
+  const changed = e.phases_done.length && appliedMsgs.length ? `<h4>What changed</h4><div class="changed">${appliedMsgs.map(n =>
+      Object.entries(n.details.fixed || {}).map(([cat, lines]) => `<div class="cat">${esc(cat)}</div><ul>${lines.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`).join("")).join("")}</div>` : "";
+
+  // ---------- 4. technical (collapsed)
   const cmp = fields.map(f => {
-    const vals = srcs.map(s => val(latest[s], f)); const present = vals.filter(v => v != null && v !== "");
-    const conflict = new Set(present.map(v => isNaN(v) ? String(v).toUpperCase() : Number(v))).size > 1;
-    const same = (a, b) => a != null && b != null && (isNaN(a) || isNaN(b) ? String(a).toUpperCase() === String(b).toUpperCase() : Number(a) === Number(b));
+    const vals = srcs.map(s => val(latest[s], f));
+    const conflict = conflicted.includes(f);
     return `<tr><td class="mono">${f}</td><td class="mono"><b>${esc(golden(f) ?? "—")}</b></td>${vals.map(v =>
-      `<td class="mono ${conflict && v!=null ? (same(v, golden(f)) && e.status !== "EXCEPTION" ? "win" : "conflict") : ""}">${v==null||v===""?'<span class="sub">—</span>':esc(v)}</td>`).join("")}</tr>`;
+      `<td class="mono ${conflict && v != null ? (norm(v) === norm(golden(f)) && e.status !== "EXCEPTION" ? "win" : "conflict") : ""}">${v == null || v === "" ? '<span class="sub">—</span>' : esc(v)}</td>`).join("")}</tr>`;
   }).join("");
-  const canResolve = e.status === "EXCEPTION" || e.status === "PENDING_CONFIRMATION";
-  $("#dbody").innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:start">
-      <div><h3>${esc(e.symbol)} · ${esc(e.headline)}</h3><div class="sub mono">${esc(e.event_id)} · ${esc(e.name)} · ${esc(e.isin)}</div></div>
-      <div><span class="chip s-${e.status}">${esc(e.status)}</span> <button onclick="closeDrawer()">✕</button></div>
-    </div>
-    ${e.flags.map(f => `<div class="flag ${f.type}">${f.type==="conflict" ? `Conflict on <b>${esc(f.field)}</b>: ${Object.entries(f.values).map(([s,v])=>`${esc(s)}=${esc(v)}`).join(", ")}` :
-        f.type==="missing" ? `Missing: ${esc(f.fields.join(", "))}` : esc(f.text)}</div>`).join("")}
-    <div class="actions">
-      <button onclick="preview('${e.event_id}')">Preview next phase (dry run)</button>
-      ${e.phases_done.length ? `<button class="undo" onclick="reverseEv('${e.event_id}')">↩ Undo this corporate action</button>` : ""}
-      ${e.status === "ON_HOLD" ? `<button class="go" onclick="reapplyEv('${e.event_id}')">↻ Re-apply</button>` : ""}
-      ${canResolve ? srcs.map(s => `<button onclick="resolveEv('${e.event_id}','${s}')">Trust ${esc(s)}</button>`).join("") : ""}
-    </div>
-    <div id="pv"></div>
-    <h4>Golden record vs. each source's latest view</h4>
-    <table><thead><tr><th>Field</th><th>Golden (v${e.version})</th>${srcs.map(s=>`<th>${esc(s)} <span class="sub">tier ${latest[s].tier} · ${esc(latest[s].function)}</span></th>`).join("")}</tr></thead><tbody>${cmp}</tbody></table>
+  const technical = `<details class="tech"><summary>Technical details — golden record, source notices, journal (${d.journal.length} changes)</summary>
+    <h4>Golden record (v${e.version}) vs. each source's latest view</h4>
+    <table><thead><tr><th>Field</th><th>Golden</th>${srcs.map(s=>`<th>${esc(s)} <span class="sub">tier ${latest[s].tier} · ${esc(latest[s].function)}</span></th>`).join("")}</tr></thead><tbody>${cmp}</tbody></table>
     <h4>Notices received (${d.notices.length})</h4>
     <table><thead><tr><th>Received</th><th>Source</th><th>Function</th><th>Ref</th></tr></thead><tbody>${d.notices.map(n=>`<tr><td class="mono">${esc(n.received_at)}</td><td>${esc(n.source)}</td><td>${esc(n.function)}</td><td class="mono">${esc(n.source_ref)}</td></tr>`).join("")}</tbody></table>
-    <h4>Journal — every field this event changed (${d.journal.length})</h4>
+    <h4>Journal — every field this event changed</h4>
     ${d.journal.length ? `<div class="scroll"><table><thead><tr><th>#</th><th>Phase</th><th>Op</th><th>Table</th><th>Key</th><th>Field</th><th>Before</th><th>After</th><th>Reason</th></tr></thead><tbody>${
       d.journal.map(j=>`<tr class="${j.reversed_by?"rev":""}" title="${j.reversed_by?"reversed by "+j.reversed_by:""}"><td class="mono">${j.id}</td><td>${j.phase} v${j.event_version}</td><td>${j.op}</td><td>${j.tbl}</td>
       <td class="mono">${j.op.startsWith("BULK") ? `${num((JSON.parse(j.row||"{}")).count)} rows (set-based)` : esc(Object.values(JSON.parse(j.key)).join(" / "))}</td><td class="mono">${esc(j.field||"")}</td>
-      <td class="mono">${esc(j.before ?? (j.op==="DELETE"?"(row)":""))}</td><td class="mono">${esc(j.after ?? (j.op==="INSERT"?"(new row)":""))}</td><td class="sub">${esc(j.reason)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="sub">Nothing applied yet.</div>`}
-    <h4>Messages for this event (newest first)</h4>
-    <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden">${d.notifications.slice().reverse().map(n => renderNote({...n, event_status: e.status, event_applied: e.phases_done.length > 0})).join("")}</div>`;
+      <td class="mono">${esc(j.before ?? (j.op==="DELETE"?"(row)":""))}</td><td class="mono">${esc(j.after ?? (j.op==="INSERT"?"(new row)":""))}</td><td class="sub">${esc(j.reason)}</td></tr>`).join("")}</tbody></table></div><p class="sub">Struck-through rows were undone (by an amendment or a manual undo).</p>` : `<p class="sub">Nothing applied yet.</p>`}
+    <div class="actions"><button onclick="preview('${e.event_id}', 'pv2')">Dry-run the next phase</button></div><div id="pv2"></div>
+  </details>`;
+
+  $("#dbody").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:start;gap:12px">
+      <div><h3>${esc(e.symbol)} · ${esc(e.headline)}</h3><div class="sub">${esc(e.name)} · ${esc(e.isin)} · <span class="mono">${esc(e.event_id)}</span></div></div>
+      <div style="white-space:nowrap"><span class="chip s-${e.status}">${esc(e.status.replace("_"," "))}</span> <button onclick="closeDrawer()">✕</button></div>
+    </div>
+    ${timeline}${box}${decision}${changed}
+    <h4>Messages for this event</h4>
+    <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden">${d.notifications.slice().reverse().map(n => renderNote({...n, event_status: e.status, event_applied: e.phases_done.length > 0}, true)).join("")}</div>
+    ${technical}`;
   $("#drawer").classList.add("open");
+  if (e.status === "CONFIRMED" && nextPhase) preview(e.event_id, "pv", true);
+}
+async function decide(id, src){
+  const note = prompt(`Use ${src}'s values for ${id}?\n\nOptional note for the audit trail (who/what you checked):`, "");
+  if (note === null) return;
+  await api(`/api/events/${encodeURIComponent(id)}/resolve`, {method:"POST", body: JSON.stringify({source: src, note})});
+  toast("Decision recorded"); await refresh(); showNewest(); openEvent(id);
 }
 function closeDrawer(){ $("#drawer").classList.remove("open"); }
 $("#drawer").addEventListener("click", e => { if (e.target.id === "drawer") closeDrawer(); });
 
-async function preview(id){
+async function preview(id, target="pv2", friendly=false){
+  const el = $("#" + target); if (!el) return;
   const r = await api(`/api/events/${encodeURIComponent(id)}/preview`, {method:"POST"});
-  $("#pv").innerHTML = r.length ? r.map(p => `<pre class="mono" style="white-space:pre-wrap;background:#0f151d;border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:12px">DRY RUN · phase ${p.phase} · ${p.ok ? "would succeed" : "would FAIL: " + esc(p.error)} · nothing written
-${Object.entries(p.impacts).map(([k,v])=>k+":\n"+v.map(x=>"  - "+esc(x)).join("\n")).join("\n")}
-${p.checks.map(c=>(c.passed?"✓ ":"✗ ")+esc(c.name)).join("\n")}</pre>`).join("") : `<div class="sub" style="margin-top:10px">No pending phase.</div>`;
+  if (!r.length) { el.innerHTML = `<p class="sub">No pending phase.</p>`; return; }
+  const p = r[0];
+  if (!p.ok) { el.innerHTML = `<p class="bad-text">⚠ A dry run says this would fail right now: ${esc(p.error)}. It will be flagged on the day if not fixed.</p>`; return; }
+  el.innerHTML = `<div class="${friendly ? "preview" : ""}"><b>${friendly ? "Preview — what will change (dry run, nothing written):" : `Dry run of phase ${p.phase}: would succeed, nothing written`}</b>${
+    Object.entries(p.impacts).map(([k,v])=>`<div class="cat">${esc(k)}</div><ul>${v.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`).join("")}
+    <div class="sub">${p.checks.filter(c=>c.passed).length}/${p.checks.length} verification checks would pass.</div></div>`;
 }
 async function reverseEv(id){
   if(!confirm(`Undo ${id}?\n\nEvery change it made (positions, price history, orders, cash, entitlements) is restored from the journal, and the event is put ON HOLD until you re-apply it. A message lists exactly what was restored.`)) return;
@@ -409,11 +507,6 @@ async function delHook(id){ if(!confirm("Remove this subscriber?")) return; awai
 async function showDeliveries(id){ const d = await api(`/api/webhooks/${id}/deliveries`);
   $("#dlv").innerHTML = `<h3 style="margin:4px 0 8px;font-size:13px;color:var(--muted)">DELIVERY LOG · ${esc(id)}</h3><table><thead><tr><th>Delivery</th><th>Message</th><th>Status</th><th class="num">Attempts</th><th class="num">HTTP</th><th class="num">ms</th><th>Error</th><th>Created</th></tr></thead><tbody>${
     d.map(x=>`<tr><td class="mono">${esc(x.id)}</td><td>${esc(x.kind)}</td><td><span class="chip ${x.status==="DELIVERED"?"s-COMPLETED":x.status==="DEAD"?"s-EXCEPTION":"s-PENDING_CONFIRMATION"}">${esc(x.status)}</span></td><td class="num">${x.attempts}</td><td class="num">${x.last_status??""}</td><td class="num">${x.last_ms??""}</td><td class="sub">${esc(x.last_error||"")}</td><td class="mono">${esc(x.created_at)}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">No deliveries yet</td></tr>`}</tbody></table>`; }
-async function resolveEv(id, src){
-  const note = prompt(`Resolve ${id} by trusting ${src}. Note for the audit trail:`, "verified with registrar"); if (note === null) return;
-  await api(`/api/events/${encodeURIComponent(id)}/resolve`, {method:"POST", body: JSON.stringify({source: src, note})});
-  await refresh(); showNewest(); openEvent(id); }
-
 async function busy(btn, fn){ document.querySelectorAll("header button").forEach(b=>b.disabled=true);
   try { await fn(); } finally { document.querySelectorAll("header button").forEach(b=>b.disabled=false); } }
 $("#bToday").onclick = () => busy(this, async()=>{ const r = await api("/api/clock/today",{method:"POST"}); toast(`${r.date}: ${r.ingest.new} new notices, ${r.applied.length} phases applied`); await refresh(); });

@@ -146,3 +146,26 @@ def test_undo_keeps_earlier_ops_decision(eng):
     eng.reverse(eid, "test")
     eng.reapply(eid)
     assert eng.event(eid).terms["amount"] == "24" and eng.event(eid).status == "PARTIALLY_APPLIED"
+
+
+def test_change_decision_before_and_after_application(eng):
+    from decimal import Decimal as D_
+    tcs = dict(ca_type="CASH_DIVIDEND", isin="INE467B01029", ex="2026-12-23", pay="2026-12-29")
+    eng.submit(notice("VENDOR_A", 2, "a", terms={"amount": "24"}, **tcs))
+    eng.submit(notice("VENDOR_B", 2, "b", terms={"amount": "42"}, **tcs))
+    eid = eng.repo.one("SELECT event_id FROM events")["event_id"]
+    eng.resolve(eid, source="VENDOR_B", note="first look")              # 18 Dec: before ex-date
+    assert eng.event(eid).status == "CONFIRMED" and eng.event(eid).terms["amount"] == "42"
+    msg = eng.repo.one("SELECT details FROM notifications ORDER BY id DESC LIMIT 1")["details"]
+    assert "Nothing changes yet" in msg and "ex-date processing on 2026-12-23" in msg
+    eng.resolve(eid, source="VENDOR_A", note="checked filing")          # change of mind, still not applied
+    assert eng.event(eid).terms["amount"] == "24"
+    assert eng.repo.one("SELECT title FROM notifications ORDER BY id DESC LIMIT 1")["title"].endswith("decision changed")
+    eng.set_clock(date(2026, 12, 23))
+    eng.run()
+    g = lambda: D_(eng.repo.one("SELECT gross FROM entitlements WHERE account_id='ALPHA_FUND'")["gross"])  # noqa: E731
+    assert g() == 800 * 24
+    eng.resolve(eid, source="VENDOR_B", note="registrar corrected it")  # after application
+    assert g() == 800 * 42 and eng.event(eid).status == "PARTIALLY_APPLIED"
+    kinds = [r["kind"] for r in eng.repo.rows("SELECT kind FROM notifications ORDER BY id")][-3:]
+    assert kinds == ["REVERSED", "AMENDED", "APPLIED"]

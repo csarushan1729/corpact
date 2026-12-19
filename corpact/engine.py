@@ -192,6 +192,7 @@ class Engine:
         diff = [f"{k}: {tr.old_golden.get(k)} → {tr.new_golden.get(k)}" for k in tr.amended_fields]
         if tr.was_applied and (tr.new_status == Status.CANCELLED or (tr.terms_changed and tr.new_status == Status.CONFIRMED)):
             why = "cancelled" if tr.new_status == Status.CANCELLED else "amended"
+            src = src if n is not None else "ops (changed decision)"
             old_ev = replace(ev, version=max(ev.version - 1, 0), terms={k: v for k, v in tr.old_golden.items()
                                         if k not in ("ex_date", "record_date", "pay_date")})
             self._reverse(ev, f"event {why} by {src} after processing", new_status=tr.new_status, title_ev=old_ev)
@@ -227,7 +228,8 @@ class Engine:
             self.notifier.send(Notification(
                 kind="EXCEPTION", severity="critical", event_id=ev.event_id, title=self._title(ev, "needs review"),
                 happened=happened, impact=impact,
-                action_needed=[f"Resolve: POST /api/events/{ev.event_id}/resolve with the trusted source or terms."]))
+                action_needed=["Open the event and choose which source is correct (or enter the right value). "
+                               "Nothing is applied until you decide."]))
             return
         if tr.created:
             if tr.new_status == Status.CONFIRMED:
@@ -256,16 +258,41 @@ class Engine:
         if tr.new_status == Status.ON_HOLD:
             return
         if tr.old_status in (Status.PENDING_CONFIRMATION, Status.EXCEPTION) and tr.new_status == Status.CONFIRMED:
+            if n is None:
+                happened = [self._decision_text(ev)] + diff
+                title = self._title(ev, "decision recorded")
+            else:
+                happened = [f"Confirmed by {src}. Sources: {', '.join(tr.sources)}."] + diff + tr.warnings
+                title = self._title(ev, "confirmed")
             self.notifier.send(Notification(
-                kind="ANNOUNCED", severity="info", event_id=ev.event_id, title=self._title(ev, "confirmed"),
-                happened=[f"Confirmed by {src}. Sources: {', '.join(tr.sources)}."] + diff + tr.warnings,
-                impact=["Released for processing" + (" (dates already passed: applying now, late)."
-                                                      if ev.ex_date and ev.ex_date <= self.today().isoformat() else ".")]))
+                kind="ANNOUNCED", severity="info", event_id=ev.event_id, title=title,
+                happened=happened, impact=[self._when_text(ev)]))
             return
         if tr.terms_changed:
             self.notifier.send(Notification(
-                kind="AMENDED", severity="info", event_id=ev.event_id, title=self._title(ev, f"amended → v{ev.version}"),
-                happened=[f"{src} amended the event before processing."] + diff + tr.warnings))
+                kind="AMENDED", severity="info", event_id=ev.event_id,
+                title=self._title(ev, "decision changed" if n is None else f"amended → v{ev.version}"),
+                happened=([self._decision_text(ev)] if n is None else [f"{src} amended the event before processing."])
+                + diff + ([] if n is None else tr.warnings),
+                impact=[self._when_text(ev)]))
+
+    def _decision_text(self, ev: Event) -> str:
+        r = ev.resolution or {}
+        what = f"use {r['source']}'s values" if r.get("source") else \
+            "use " + ", ".join(f"{k}={v}" for k, v in (r.get("terms") or {}).items()) if r.get("terms") else "confirm"
+        return f"Ops decided to {what}" + (f" — note: \"{r['note']}\"" if r.get("note") else "") + "."
+
+    def _when_text(self, ev: Event) -> str:
+        today = self.today().isoformat()
+        phases = HANDLERS[ev.type].phases(ev)
+        todo = [(p, d) for p, d in phases if p not in ev.phases_done]
+        if not todo:
+            return "Already fully applied."
+        p, d = todo[0]
+        if d and d <= today:
+            return f"Its {PHASE_NAME[p]} date ({d}) has arrived: applying now."
+        more = f", then {PHASE_NAME[todo[1][0]]} on {todo[1][1]}" if len(todo) > 1 else ""
+        return f"Nothing changes yet. It will be applied automatically: {PHASE_NAME[p]} on {d}{more}."
 
     # ------------------------------------------------------------------ processing
     def run(self, as_of: date | None = None, only: str | None = None) -> list[PhaseResult]:

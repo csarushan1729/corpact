@@ -9,7 +9,7 @@ be undone, so a later amendment or cancellation is handled automatically.
 pip install -e ".[dev]"
 python -m corpact demo        # a full simulated week: 9 corporate actions across 4 data sources
 python -m corpact serve       # live dashboard at http://127.0.0.1:8000  (Process today → Next business day ▸)
-pytest                        # 92 tests, incl. randomized fast-path ≡ reference-path checks
+pytest                        # 93 tests, incl. randomized fast-path ≡ reference-path checks
 python -m corpact live-check  # hit the REAL NSE endpoints from your machine, report + record
 python -m corpact serve --live  # dashboard on real NSE data, real clock
 python -m corpact bench --holders 1000000   # latency benchmark
@@ -164,6 +164,19 @@ VERIFICATION 5/5 checks passed
 Other kinds: `ANNOUNCED`, `PENDING`, `EXCEPTION` (with **ACTION NEEDED**), `AMENDED`, `REVERSED`, `CANCELLED`,
 `UNPARSED`.
 
+**Event page.** Click any event (or **Open event** on a message). The page starts with a progress timeline
+(Announced → Confirmed → Ex-date → Payment) and a plain-language panel that says what state the event is in, what
+happens next and when, and the one action that matters:
+* **Sources disagree** → "Your decision is needed", with one button per value ("₹24 according to VENDOR_A" /
+  "₹42 according to VENDOR_B").
+* **Scheduled** → a dry-run preview of exactly what will change on the ex-date.
+* **Applied** → "What changed", plus **Undo**.
+* **On hold** → **Re-apply**.
+
+A decision can be changed at any time. Before application the new value is simply used; after application the old
+version is undone and the new one applied automatically. Golden record, notices and journal sit under *Technical
+details*.
+
 **In the dashboard** each message is a card with the same sections plus buttons: **View event**,
 **↩ Undo this corporate action** (on applied events), **↻ Re-apply** (on undone ones) and **Resolve…** (on
 exceptions). Filters: *Fixed*, *Needs attention*, *Amended / undone*. The *Messaging* tab explains the flow, counts
@@ -284,7 +297,7 @@ corpact/
   notify.py     console · JSONL · webhook
   api.py + static/index.html   FastAPI + dashboard
 samples/feeds/  sample NSE CSVs, MT564 files, vendor feeds
-tests/          92 tests: parsers, golden record, every handler, reversal, idempotency, API,
+tests/          93 tests: parsers, golden record, every handler, reversal, idempotency, API,
                 randomized differential tests (fast SQL path ≡ per-row Decimal path),
                 live integration against a fake NSE (cookie gating, 503/429/timeouts, IP block,
                 holidays), webhooks (signature, retry, dead-letter), SSE, auth, idempotency
