@@ -129,7 +129,7 @@ class ShareDistributionHandler(Handler):
         worst_val, worst_cost, qty_ok = D(0), D(0), True
         from ..ledger import fetch_keys
         now = {r["account_id"]: r for r in fetch_keys(repo.c, "positions", [(a, ev.isin) for a, *_ in ctx["snap"]])}
-        P, p_adj = ctx["P"], ctx["p_adj"]
+        P = ctx["P"]
         for acct, q, q_new, cost, cost_frac, cil in ctx["snap"]:
             row = now[acct]
             q_now = D(row["quantity"])

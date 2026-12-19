@@ -84,6 +84,62 @@ golden record and the current book (exposure = affected quantity × last close),
 for everything not yet applied. The scripted demo (`app.step`) auto-approves to stay deterministic; the dashboard
 leaves that to the person.
 
+## Dates and tax that the exchange doesn't give us
+
+**Payment date.** NSE's corporate-actions feed has ex-date and record date but no payment date. Treating payment
+as happening on the ex-date (an earlier version did) marks cash as paid weeks early. Companies Act 2013 requires a
+declared dividend to be paid within 30 days of declaration, and the record date falls after declaration, so
+`record date + 30 days` is the latest payment can be expected. `Event.expected_pay_date` uses it only when no
+source supplies a date; the event is flagged `pay_estimated`, the desk labels it "expected by", and a real date
+from any source (e.g. MT564 `:98A::PAYD`) replaces it through the normal golden-record merge.
+
+**TDS threshold.** Income-tax Act s.194: no TDS on dividends to a resident individual while the year's dividends
+from that company total ₹10,000 or less (₹5,000 before 1 April 2025). The dividend handler sums each account's
+earlier entitlements from the same ISIN in the same April–March year, in both the set-based SQL path and the
+per-row path, and withholds only when this payment takes the total over. A 0% account (funds) never withholds.
+Simplification: the rate per account is configured (10% with PAN); lower-deduction certificates, 15G/15H and
+non-resident treaty rates are not modelled.
+
+**Live sample book.** No real portfolio is public, so live mode creates three sample accounts. They are opened at
+the start of the watch window (today − 10 days) at that day's close. Catching up on actions whose ex-date has
+passed is then correct, not an artefact: those holdings existed on the record date. The late-announcement
+approval rule flags such catch-ups.
+
+## Two exchanges live
+
+BSE is a second primary source next to NSE (`sources/bse_live.py`). Both feeds are parsed by one parser
+(`nse_csv.parse_purpose`) after normalising BSE's `Rs. - 21.5000` style; the regexes accept both exchanges'
+wording, and are tested on strings exactly as each exchange prints them. BSE keys companies by scrip code: the
+BSE securities list (`ListofScripData`, `SCRIP_CD -> ISIN_NUMBER`) is loaded at bootstrap into `bse_scrips`, and
+a row whose code isn't there becomes a notice for review. It is never matched by short name, because a wrong
+match would apply someone else's action to a holding. BSE's API sits behind Akamai and answers only requests with
+BSE's Origin/Referer, so the adapter sends them; if BSE still refuses (it blocks some cloud ranges), the source is
+DOWN, one message says so, and NSE alone drives processing.
+
+Same-day dividends are summed per source before reconciliation (`combine_same_day_dividends`), with a breakdown in
+a fixed order, so NSE's single combined line and BSE's separate interim/special rows produce identical terms.
+
+**Matching.** A notice joins an event by (ISIN, type) and ex-date. An exact ex-date always wins. Non-dividend types
+fall back to the closest ex-date within 30 days (a source may lag a date change); cash dividends never do. Under
+T+1 the ex-date equals the record date and both exchanges publish it identically, so a different ex-date means a
+different dividend (an interim and a final a few weeks apart must stay two events, not one false conflict).
+
+## Loading someone's own book
+
+`Engine.load_book` replaces the book in one transaction: the whole unreversed journal is replayed backwards
+(globally, newest first, so actions on the same security unwind in the right order), the book tables are
+replaced, and every event is reset (`phases_done = []`) and reconciled again. Source/terms resolutions are kept
+(they are facts about the data); approvals, holds and rejections are dropped (they were judgements about a
+different book). Then `run()` applies whatever is due under the approval policy. Old messages stay in the table
+for audit; the desk's feed starts at the load (`kv.feed_from`), so the API's ids stay monotonic for the SSE stream
+and webhooks.
+
+**Not held.** With a real book, most exchange announcements concern companies nobody holds. An event with no
+position and no open order in its ISIN, and nothing applied yet, is set to NOT_HELD silently, whether it is
+confirmed, unconfirmed or disputed, so neither messages nor decisions are generated for it. Price history for
+unheld securities is therefore not adjusted; a production system would adjust market data universally and keep
+"relevance" as a desk filter.
+
 ## Integration design
 
 * **One HTTP client for every external call.** Retries, backoff, rate limits, the circuit breaker, cookies and

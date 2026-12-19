@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS notifications(
     id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, kind TEXT, severity TEXT,
     title TEXT, body TEXT, details TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS bse_scrips(scrip_code TEXT PRIMARY KEY, isin TEXT, symbol TEXT, name TEXT, face_value TEXT);
 CREATE TABLE IF NOT EXISTS journal_bulk(
     bulk_id TEXT, k1 TEXT, k2 TEXT, existed INTEGER, before TEXT, after TEXT);
 CREATE INDEX IF NOT EXISTS ix_jb ON journal_bulk(bulk_id, k1, k2);

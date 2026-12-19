@@ -29,7 +29,7 @@ from ..http import HttpClient, NotFound, SourceUnavailable
 from ..models import Function, Notice, Tier
 from ..money import D, fmt
 from .base import FetchResult, Source, SymbolResolver
-from .nse_csv import NON_CA, VOLUNTARY, parse_purpose
+from .nse_csv import NON_CA, VOLUNTARY, combine_same_day_dividends, dividend_parts, parse_purpose
 
 NSE = "https://www.nseindia.com"
 CA_URL = f"{NSE}/api/corporates-corporateActions"
@@ -103,6 +103,7 @@ class NseCorporateActionsApi(Source):
             out.errors = [str(exc)]
             return out
         self.last_count = len(rows)
+        items = []
         for row in rows:
             sym = _f(row, "symbol") or ""
             subject = _f(row, "subject", "purpose") or ""
@@ -127,10 +128,11 @@ class NseCorporateActionsApi(Source):
                 err = f"symbol '{sym}' not in security master"
             elif not ex:
                 err = "no ex-date"
-            out.notices.append(Notice(
+            items.append((Notice(
                 source=self.name, tier=self.tier, source_ref=f"{sym}:{ref}", function=Function.NEW,
                 received_at=as_of.isoformat(), ca_type=ca_type.value if ca_type else None, isin=isin, symbol=sym,
-                ex_date=ex, record_date=rd, terms=terms, raw=str(row), parse_error=err))
+                ex_date=ex, record_date=rd, terms=terms, raw=str(row), parse_error=err), dividend_parts(subject)))
+        out.notices = combine_same_day_dividends(items)
         return out
 
 

@@ -1,4 +1,4 @@
-"""`python -m corpact live-check`: verify the live integration against the real NSE.
+"""`python -m corpact live-check`: verify the live integration against the real NSE and BSE.
 
 Run it on a machine that can reach nseindia.com (an Indian home/office connection
 works best; NSE blocks many cloud IP ranges). It:
@@ -18,11 +18,12 @@ import tempfile
 import time
 import traceback
 from collections import Counter
-from datetime import date, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from .http import HttpClient, NotFound, SourceUnavailable
 from .live import today_ist
+from .sources.bse_live import HEADERS as BSE_HEADERS, SCRIPS_URL as BSE_SCRIPS_URL, _rows
 from .sources.nse_live import (BHAV_URL, MASTER_URL, NseCorporateActionsApi, install, parse_bhavcopy)
 
 OK, BAD = "\033[32mPASS\033[0m", "\033[31mFAIL\033[0m"
@@ -92,19 +93,39 @@ def run(archive: str = "data/recorded") -> int:
         raise SourceUnavailable("no bhavcopy found in the last 10 days")
     step("NSE bhavcopy (closing prices)", bhav)
 
+    def bse_scrips():
+        rows = _rows(client.get_json(BSE_SCRIPS_URL, {"Group": "", "Scripcode": "", "industry": "",
+                                                      "segment": "Equity", "status": "Active"}, headers=BSE_HEADERS))
+        with_isin = sum(1 for r in rows if r.get("ISIN_NUMBER"))
+        return {"summary": f"{len(rows):,} active BSE equities, {with_isin:,} with ISIN", "rows": len(rows),
+                "fields": sorted(rows[0].keys()) if rows else [], "sample": rows[:2]}
+    step("BSE securities list (scrip -> ISIN)", bse_scrips)
+
+    def bse_ca():
+        from .sources.bse_live import BseCorporateActionsApi
+        rows = BseCorporateActionsApi(client).fetch_raw(as_of)
+        paid = sum(1 for r in rows if r.get("payment_date"))
+        return {"summary": f"{len(rows)} announcements in window, {paid} with an actual payment date",
+                "rows": len(rows), "fields": sorted(rows[0].keys()) if rows else [], "sample": rows[:3]}
+    step("BSE corporate actions API", bse_ca)
+
     def e2e():
         from .app import build_live
         db = Path(tempfile.mkdtemp()) / "live.db"
         client.mode = "record"
         engine, runner = build_live(str(db), client=client)
         boot = runner.bootstrap(as_of)
-        errs = {k: v["error"] for k, v in boot.items() if isinstance(v, dict) and "error" in v}
+        errs = {k: v["error"] for k, v in boot.items() if isinstance(v, dict) and "error" in v and k != "bse_scrips"}
         if errs:
             raise SourceUnavailable(f"bootstrap incomplete: {errs}")
         st = Counter(r["status"] for r in engine.repo.rows("SELECT status FROM events"))
+        both = engine.repo.one("""SELECT count(*) n FROM (SELECT event_id FROM notices WHERE event_id IS NOT NULL
+                                  GROUP BY event_id HAVING count(DISTINCT source) > 1)""")["n"]
+        report["cross_checked_events"] = both
         applied = engine.repo.rows("SELECT body FROM notifications WHERE kind='APPLIED' ORDER BY id LIMIT 1")
         report["example_notification"] = applied[0]["body"] if applied else None
-        return {"summary": f"{sum(st.values())} events: {dict(st)}; book {boot.get('book')}",
+        return {"summary": f"{sum(st.values())} events ({both} confirmed by both exchanges): {dict(st)}; "
+                           f"book {boot.get('book')}",
                 "events": dict(st), "bootstrap": {k: v for k, v in boot.items() if k != "poll"},
                 "http": client.health()}
     step("End-to-end on real data", e2e)

@@ -168,7 +168,8 @@ def test_live_mode_over_http(tmp_path):
     assert h["http"]["www.nseindia.com"]["ok"] >= 1 and h["http"]["www.nseindia.com"]["breaker"] == "closed"
     assert c.post("/api/clock/advance").status_code == 409        # demo-only endpoint
     evs = c.get("/api/events").json()
-    assert len(evs) == 5
+    assert len(evs) == 6                    # 5 from NSE (merged with BSE) + 1 SME company only BSE lists
+    assert [e for e in evs if e["isin"] == "INE998Z01013"][0]["status"] == "NOT_HELD"
     smeco = [e for e in evs if e["isin"] == "INE999Z01011"][0]
     assert smeco["status"] == "NOT_HELD" and smeco["symbol"] == "SMECO" and smeco["in_master"] is False
 
