@@ -46,6 +46,14 @@ a{color:var(--blue)}
 .rules .lbl{font-weight:600;font-size:14px} .rules .lbl span{display:block;font-weight:400;color:var(--ink2);font-size:13px}
 .rules input[type=number]{width:110px}
 .chk{display:inline-flex;gap:6px;align-items:center;margin:0 14px 6px 0;font-size:14px}
+.facts small.est{display:block;font-size:12.5px;color:var(--ink3);margin-top:2px;line-height:1.35}
+.bookbar{border:1px solid var(--rule);border-radius:6px;padding:16px 18px;margin:0 0 18px;background:var(--sheet)}
+.bookhead{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:flex-start}
+.bookhead h3{margin:0 0 2px;font-size:16px} .bookbar .hint{font-size:13px;color:var(--ink2);margin:10px 0 0;max-width:110ch;line-height:1.5}
+.bookbar code{font-size:12.5px;background:var(--wash,#f3f1ec);padding:1px 4px;border-radius:3px}
+.bookbar textarea{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;margin-top:10px}
+.bookbar .state{margin-top:12px} .bookbar .state .row{margin-top:8px;gap:8px} #bookLabel{min-width:280px}
+.errs{margin-top:8px;background:#fff} .errs td{vertical-align:top}
 .live-only{display:none} body.live .live-only{display:inline-flex} body.live .demo-only{display:none}
 .actions-top{display:flex;gap:8px}
 
@@ -188,14 +196,14 @@ table.grid .num{text-align:right} table.grid th.num{text-align:right}
     <button class="btn primary demo-only" id="bToday">Run today</button>
     <button class="btn demo-only" id="bNext">Next business day</button>
     <button class="btn quiet demo-only" id="bReset">Reset demo</button>
-    <button class="btn primary live-only" id="bPoll">Check NSE now</button>
+    <button class="btn primary live-only" id="bPoll">Check NSE and BSE now</button>
   </div>
 </header>
 
 <main>
   <section aria-labelledby="h-ca">
     <h2 id="h-ca">Corporate actions</h2>
-    <p class="lead">Grouped by what they need from you. Open one to see where the information came from and what it changed.</p>
+    <p class="lead">Grouped by what they need from you. Open one to see where the information came from and what it changed.<span id="bookNote"></span></p>
     <div id="list"></div>
   </section>
   <section aria-labelledby="h-act">
@@ -295,13 +303,14 @@ function terms(e) {
 }
 const title = e => hasConflict(e) ? `${TYPE[e.ca_type] || e.ca_type}, terms disputed` : `${TYPE[e.ca_type] || e.ca_type}${["CASH_DIVIDEND","BONUS_ISSUE","STOCK_SPLIT","REVERSE_SPLIT","RIGHTS_ISSUE"].includes(e.ca_type) && e.terms && (e.terms.amount || e.terms.ratio_new) ? " " + (e.ca_type === "CASH_DIVIDEND" ? `₹${num(e.terms.amount, 2)}` : `${e.terms.ratio_new}:${e.terms.ratio_old}`) : ""}`;
 function situation(e) {  // [group, label, tone]
-  const pay = e.pay_date && e.pay_date !== e.ex_date;
+  const payDay = e.expected_pay_date || e.pay_date;
+  const pay = payDay && payDay !== e.ex_date;
   switch (e.status) {
     case "EXCEPTION": return hasConflict(e) ? ["you", "Needs your decision", "red"] : ["you", "Couldn't apply", "red"];
     case "AWAITING_APPROVAL": return ["you", "Needs your approval", "red"];
     case "PENDING_CONFIRMATION": return ["wait", (e.flags||[]).some(f=>f.type==="missing") ? "Waiting for details" : "Waiting for confirmation", "amber"];
     case "CONFIRMED": return ["sched", `${e.approved ? "Approved, applies" : "Applies"} ${shortDay(e.ex_date)}`, "blue"];
-    case "PARTIALLY_APPLIED": return ["prog", pay ? `Applied, payment ${shortDay(e.pay_date)}` : "Applied", "green"];
+    case "PARTIALLY_APPLIED": return ["prog", pay ? `Applied, payment ${e.pay_estimated ? "expected by " : ""}${shortDay(payDay)}` : "Applied", "green"];
     case "COMPLETED": return ["done", "Done", "green"];
     case "ON_HOLD": return (e.resolution || {}).rejected ? ["hold", "Rejected", "grey"] : ["hold", "On hold (undone)", "amber"];
     case "CANCELLED": return ["hold", "Cancelled", "grey"];
@@ -313,7 +322,7 @@ const GROUPS = [["you","Needs you"],["wait","Waiting for information"],["sched",
 const KIND = {APPLIED:["Applied","green"], ANNOUNCED:["Announced","blue"], PENDING:["Waiting","amber"], EXCEPTION:["Needs you","red"],
   AMENDED:["Corrected","amber"], REVERSED:["Undone","amber"], CANCELLED:["Cancelled","grey"], UNPARSED:["Couldn't read","amber"],
   SOURCE_DOWN:["Source down","red"], SOURCE_RECOVERED:["Source back","green"], TEST:["Test","blue"], NOT_HELD:["Not in our books","grey"],
-  APPROVAL:["Needs approval","red"], RESUMED:["Re-applied","green"], APPROVED:["Approved","green"], REJECTED:["Rejected","grey"]};
+  APPROVAL:["Needs approval","red"], RESUMED:["Re-applied","green"], BOOK:["Holdings loaded","blue"], APPROVED:["Approved","green"], REJECTED:["Rejected","grey"]};
 const FILTERS = {all: () => true, you: n => ["EXCEPTION","APPROVAL","UNPARSED","SOURCE_DOWN"].includes(n.kind),
   books: n => n.kind === "APPLIED",
   fix: n => ["AMENDED","REVERSED","RESUMED","CANCELLED","APPROVED","REJECTED"].includes(n.kind)};
@@ -340,8 +349,13 @@ async function refresh() {
   const w = st.watcher;
   const hm = t => new Date(t).toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"});
   $("#mode span").innerHTML = st.mode === "live"
-    ? `Live: watching NSE automatically<small>${w && w.last_poll ? `checked ${hm(w.last_poll)}` : "first check running"}${w && w.next_poll ? `, next about ${hm(w.next_poll)}` : ""}</small>`
+    ? `Live: watching NSE and BSE<small>${w && w.last_poll ? `checked ${hm(w.last_poll)}` : "first check running"}${w && w.next_poll ? `, next about ${hm(w.next_poll)}` : ""}</small>`
     : "Demo week (sample data)";
+  const own = st.book && st.book.label !== "the sample book";
+  $("#bookNote").textContent = own
+    ? ` The holdings are ${st.book.label === "your holdings" ? "yours" : st.book.label} (${st.book.holdings} in ${st.book.accounts} account${st.book.accounts === 1 ? "" : "s"}), held since ${day(st.book.as_of)}.`
+    : st.mode === "live" && st.book_opened
+    ? ` The holdings are a sample book of three accounts, held since ${day(st.book_opened)}, so every action NSE or BSE lists from that date on is applied to them. Load your own in the Holdings tab.` : "";
   const nYou = Object.values(st.inbox || {}).reduce((a, b) => a + b, 0);
   $("#inbox").hidden = !nYou;
   $("#inbox").textContent = `${nYou} need${nYou === 1 ? "s" : ""} you`;
@@ -357,7 +371,7 @@ function showInbox() {
 }
 function renderList() {
   if (!EVENTS.length) {
-    $("#list").innerHTML = `<div class="empty">No corporate actions yet. ${STATE.mode === "live" ? "Choose <b>Check NSE now</b> to read today's announcements." : "Choose <b>Run today</b> to read the day's announcements from the exchange, the custodian and the data vendors."}</div>`;
+    $("#list").innerHTML = `<div class="empty">No corporate actions yet. ${STATE.mode === "live" ? "Choose <b>Check NSE and BSE now</b> to read today's announcements." : "Choose <b>Run today</b> to read the day's announcements from the exchange, the custodian and the data vendors."}</div>`;
     return;
   }
   const by = {}; EVENTS.forEach(e => { const s = situation(e); (by[s[0]] ||= []).push([e, s]); });
@@ -400,12 +414,16 @@ function message(n, inSheet=false) {
   if (n.event_id && n.kind === "APPROVAL" && st && st !== "AWAITING_APPROVAL") {
     settled = (evNow && (evNow.resolution || {}).rejected) ? `<div class="settled" style="color:var(--ink3)">Rejected.</div>`
       : `<div class="settled">✓ Approved${evNow && evNow.approved && evNow.approved.note ? `: “${esc(evNow.approved.note)}”` : ""}.</div>`;
-  } else if (n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)) {
-    const ev = EVENTS.find(e => e.event_id === n.event_id) || {status: n.event_status};
+  } else if (n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && st === "AWAITING_APPROVAL") {
+    settled = `<div class="settled" style="color:var(--red)">Now waiting for your approval.</div>`;
+    buttons.push(`<button class="btn primary" onclick="approveEv('${n.event_id}')">Approve</button>`, `<button class="btn" onclick="rejectEv('${n.event_id}')">Reject</button>`);
+  } else if (n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && st && !["EXCEPTION","PENDING_CONFIRMATION"].includes(st)) {
+    const ev = evNow || {status: st};
     const now = {CONFIRMED: `It is scheduled for ${shortDay(ev.ex_date)}`, PARTIALLY_APPLIED: "It has been applied", COMPLETED: "It is done",
                  ON_HOLD: "It is on hold", CANCELLED: "It was cancelled"}[ev.status] || "";
-    const how = ev.resolution && ev.resolution.source ? `you chose ${srcName(ev.resolution.source)}'s figures` : "confirmed by another source";
-    settled = `<div class="settled">✓ Resolved: ${esc(how)}. ${esc(now)}.</div>`;
+    const how = ev.resolution && ev.resolution.source ? `you chose ${srcName(ev.resolution.source)}'s figures`
+      : ev.resolution && ev.resolution.terms ? "you entered the figures" : ev.approved ? "you approved it" : "confirmed by another source";
+    settled = `<div class="settled">✓ Resolved: ${esc(how)}.${now ? " " + esc(now) + "." : ""}</div>`;
   }
   const sec = (t, a) => a && a.length ? `<dt>${t}</dt><dd><ul>${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></dd>` : "";
   const checks = (d.checks||[]).map(c => `${c.passed ? "✓" : "✗"} ${c.name}${c.detail ? ` (${c.detail})` : ""}`);
@@ -449,9 +467,9 @@ async function openEvent(id, quiet=false) {
   const show = (f, v) => v == null || v === "" ? null : (["amount","subscription_price","child_ref_price","cash_per_share"].includes(f) ? `₹${num(v,2)}` : DATES.includes(f) ? day(v) : v);
   const res = e.resolution || {};
   const [, sitLabel, tone] = situation(e);
-  const PH = e.ca_type === "CASH_DIVIDEND" ? [["EX","Ex-date","holdings, prices, orders and entitlements are updated"],["PAY","Payment","cash is credited"]]
+  const PH = e.ca_type === "CASH_DIVIDEND" ? [["EX","Ex-date","holdings, prices, orders and entitlements are updated"],["PAY","Payment",e.pay_estimated ? "cash is expected to be credited (the date is an estimate until a source publishes it)" : "cash is credited"]]
            : [["EX", e.ca_type === "MERGER" ? "Effective date" : "Ex-date", "holdings, prices and orders are updated"]];
-  const phDate = p => p[0] === "PAY" ? (e.pay_date || e.ex_date) : e.ex_date;
+  const phDate = p => p[0] === "PAY" ? (e.expected_pay_date || e.pay_date || e.ex_date) : e.ex_date;
   const next = PH.find(p => !e.phases_done.includes(p[0]));
   const daysTo = d2 => Math.round((new Date(d2) - new Date(today)) / 864e5);
 
@@ -490,7 +508,7 @@ async function openEvent(id, quiet=false) {
     panel = `<div class="state amber"><h2>On hold: you undid this</h2><p>Every change it made was restored${res.note && res.note.trim() ? ` (your note: “${esc(res.note)}”)` : ""}. Nothing will happen until you apply it again.</p>
       <div class="choices"><button class="btn go" onclick="reapplyEv('${e.event_id}')">Apply it again</button></div></div>`;
   } else if (e.status === "NOT_HELD") {
-    panel = `<div class="state grey"><h2>Not in our books: nothing to do</h2><p>NSE announced this for every holder in the market, but this security isn't in our security master and nobody here holds it or has an order in it. It's kept for reference; if we start holding it, new announcements are processed as usual.</p></div>`;
+    panel = `<div class="state grey"><h2>Not in our books: nothing to do</h2><p>The exchange announced this for every holder in the market, but this security isn't in our security master and nobody here holds it or has an order in it. It's kept for reference; if we start holding it, new announcements are processed as usual.</p></div>`;
   } else if (e.status === "CANCELLED") {
     panel = `<div class="state grey"><h2>Cancelled</h2><p>The source withdrew this corporate action.${e.phases_done.length ? "" : " Nothing had been applied."}</p></div>`;
   } else if (e.status === "CONFIRMED" && next) {
@@ -510,12 +528,15 @@ async function openEvent(id, quiet=false) {
 
   // ---- steps (a real sequence)
   const confirmed = !["PENDING_CONFIRMATION","EXCEPTION"].includes(e.status) || e.phases_done.length > 0;
-  const steps = [["Announced", d.notices.length ? day(d.notices[0].received_at.slice(0,10)) : "", true], ["Confirmed", decided ? "by your decision" : confirmed ? "sources agree" : "", confirmed],
+  const first = d.notices[0];
+  const nSrc = new Set(d.notices.map(x => x.source)).size;
+  const steps = [["First reported", first ? `${day(first.received_at.slice(0,10))}\n${SRC[first.source] || first.source}` : "", true],
+    ["Confirmed", decided ? "by your decision" : !confirmed ? "" : nSrc > 1 ? "sources agree" : "by a trusted source", confirmed],
     ...((e.approval_reasons || []).length || e.approved || e.status === "AWAITING_APPROVAL" || res.rejected
         ? [["Approved", e.approved ? "by you" : res.rejected ? "rejected" : "waiting for you", !!e.approved && e.status !== "AWAITING_APPROVAL"]] : []),
-    ...PH.map(p => [p[1], day(phDate(p)), e.phases_done.includes(p[0])])];
+    ...PH.map(p => [p[1], (p[0] === "PAY" && e.pay_estimated ? "by " : "") + day(phDate(p)) + (p[0] === "PAY" && e.pay_estimated ? " (expected)" : ""), e.phases_done.includes(p[0])])];
   const firstOpen = steps.findIndex(s => !s[2]);
-  const stepsHtml = `<ol class="steps" aria-label="Progress">${steps.map(([l, dt, done], i) => `<li class="${done ? "done" : i === firstOpen ? "cur" : ""}"><b>${l}</b>${esc(dt)}</li>`).join("")}</ol>`;
+  const stepsHtml = `<ol class="steps" aria-label="Progress">${steps.map(([l, dt, done], i) => `<li class="${done ? "done" : i === firstOpen ? "cur" : ""}"><b>${l}</b>${String(dt).split("\n").map(esc).join("<br>")}</li>`).join("")}</ol>`;
 
   // ---- provenance: where the information came from
   const said = s => {
@@ -536,7 +557,7 @@ async function openEvent(id, quiet=false) {
   };
   const provHtml = `<ul class="prov">${srcs.map(s => `<li><div class="src"><b>${esc(srcName(s))}</b><span>${latest[s].tier === 1 ? "official source" : "data vendor"}, ${stamp(latest[s].received_at)}${latest[s].function === "AMEND" ? ", corrected" : ""}</span></div>
       <div class="said">${esc(said(s))}</div><div class="verdict">${verdict(s)}</div></li>`).join("")}</ul>
-    <p class="final">${e.status === "EXCEPTION" && conflicted.length ? "No final figures yet: waiting for your decision." : `Final terms: <b>${esc(terms(e))}</b>, ex-date ${day(e.ex_date)}${e.pay_date && e.pay_date !== e.ex_date ? `, paid ${day(e.pay_date)}` : ""}. ${decided ? "Based on your decision." : srcs.length > 1 ? "The sources agree." : "From the source above."}`}</p>`;
+    <p class="final">${e.status === "EXCEPTION" && conflicted.length ? "No final figures yet: waiting for your decision." : `Final terms: <b>${esc(terms(e))}</b>, ex-date ${day(e.ex_date)}${e.pay_date && e.pay_date !== e.ex_date ? `, paid ${day(e.pay_date)}` : e.pay_estimated && e.ca_type === "CASH_DIVIDEND" ? `, payment date not published (expected by ${day(e.expected_pay_date)})` : ""}. ${decided ? "Based on your decision." : srcs.length > 1 ? "The sources agree." : "From the source above."}`}</p>`;
 
   // ---- what changed / will change
   let changeHtml = "";
@@ -569,7 +590,8 @@ async function openEvent(id, quiet=false) {
   $("#sheet").innerHTML = `<button class="btn quiet close" onclick="closeSheet()" aria-label="Close">Close</button>
     <h1>${esc(title(e))}</h1><p class="issuer">${esc(sec)}</p>
     <div class="facts"><div><span>What holders get</span>${esc(terms(e))}</div><div><span>Ex-date</span>${day(e.ex_date) || "not yet known"}</div>
-      ${e.pay_date && e.pay_date !== e.ex_date ? `<div><span>Payment date</span>${day(e.pay_date)}</div>` : ""}<div><span>ISIN</span>${esc(e.isin)}</div>
+      ${e.ca_type === "CASH_DIVIDEND" ? (e.pay_estimated ? `<div><span>Payment date</span>by ${day(e.expected_pay_date)}<small class="est">expected: no source has published it; a company must pay within 30 days of declaring a dividend</small></div>`
+          : e.pay_date ? `<div><span>Payment date</span>${day(e.pay_date)}</div>` : "") : ""}<div><span>ISIN</span>${esc(e.isin)}</div>
       <div><span>Status</span><b class="t-${tone}">${esc(sitLabel)}</b></div></div>
     ${stepsHtml}${panel}${decision}${changeHtml}
     <h2 class="sec">Where this information came from</h2>${provHtml}
@@ -634,9 +656,10 @@ $("#bToday").onclick = () => busy(async () => { const r = await api("/api/clock/
 $("#bNext").onclick = () => busy(async () => { const r = await api("/api/clock/advance", {method:"POST"}); toast(daySummary(r)); await refresh(); });
 $("#bReset").onclick = async () => { if (!await ask({title:"Reset the demo?", text:"The demo week starts again from 18 Dec 2026. Everything done so far is cleared.", ok:"Reset"})) return;
   OPEN = null; closeSheet(); await api("/api/demo/reset", {method:"POST"}); await refresh(); };
-$("#bPoll").onclick = () => busy(async () => { toast("Reading NSE…"); const r = await api("/api/live/poll", {method:"POST"});
-  const p = r.bootstrap ? r.bootstrap.poll : r; const down = Object.keys(p.ingest.source_errors || {}).length;
-  toast(down ? "NSE couldn't be reached. See Data sources." : `NSE: ${p.nse_rows} announcements, ${p.ingest.new} new, ${p.phases_applied} applied`); await refresh(); });
+$("#bPoll").onclick = () => busy(async () => { toast("Reading NSE and BSE…"); const r = await api("/api/live/poll", {method:"POST"});
+  const p = r.bootstrap ? r.bootstrap.poll : r; const down = Object.keys(p.ingest.source_errors || {}).map(srcName);
+  toast(`NSE ${p.nse_rows}, BSE ${p.bse_rows} announcements: ${p.ingest.new} new, ${p.phases_applied} applied` +
+        (down.length ? `. Couldn't reach ${down.join(" and ")}; see Data sources.` : "")); await refresh(); });
 
 // ===================================================================== books
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
@@ -644,11 +667,29 @@ document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
 async function renderTab() {
   const p = $("#panel");
   if (TAB === "holdings") {
-    const rows = await api("/api/positions");
-    p.innerHTML = rows.length ? `<table class="grid"><thead><tr><th>Account</th><th>Security</th><th class="num">Shares</th><th class="num">Average cost</th><th class="num">Cost basis</th><th></th></tr></thead><tbody>${
+    const [rows, bk] = await Promise.all([api("/api/positions"), api("/api/book")]);
+    const cur = bk.current || {};
+    const bar = `<div class="bookbar">
+      <div class="bookhead"><div><h3>Whose holdings?</h3>
+        <p class="lead">${cur.label === "your holdings" || (cur.label && cur.label !== "the sample book") ? `<b>${esc(cur.label)}</b>` : "The sample book"}, held since ${day(bk.as_of)}${cur.loaded_at && STATE.mode === "live" ? `, loaded ${new Date(cur.loaded_at).toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"})}` : ""}.
+        Load your own and every corporate action is recalculated for it.</p></div>
+        <div class="row">
+          <label class="btn primary" tabindex="0" onkeydown="if(event.key==='Enter')this.querySelector('input').click()">Upload holdings (CSV)<input type="file" accept=".csv,text/csv,text/plain" hidden onchange="pickBook(this)"></label>
+          <button class="btn" onclick="togglePaste()">Paste instead</button>
+          <a class="btn quiet" href="/api/book/template" download="holdings_template.csv">Download the template</a>
+          ${STATE.mode === "live" ? `<button class="btn quiet" onclick="sampleBook()">Use the sample book again</button>` : ""}
+        </div></div>
+      <p class="hint">Columns: <code>account</code>, <code>symbol</code> (NSE symbol or ISIN), <code>quantity</code> (whole shares), and optionally
+        <code>avg_cost</code> (₹ per share; blank uses the closing price on ${day(bk.as_of)}) and <code>tds_rate</code> (% withheld on dividends, e.g. 10).
+        Loading replaces the current book: everything done to it is undone first, then each corporate action is worked out again for your holdings.
+        Actions on companies you don't hold move to “Not in our books”.</p>
+      <div id="pasteBox" hidden><textarea id="bookText" class="field" rows="6" spellcheck="false" placeholder="account,symbol,quantity,avg_cost,tds_rate&#10;MY_FUND,RELIANCE,1000,1450.50,0"></textarea>
+        <div class="row"><button class="btn" onclick="checkBook($('#bookText').value)">Check these holdings</button></div></div>
+      <div id="bookResult" aria-live="polite"></div></div>`;
+    p.innerHTML = bar + (rows.length ? `<table class="grid"><thead><tr><th>Account</th><th>Security</th><th class="num">Shares</th><th class="num">Average cost</th><th class="num">Cost basis</th><th></th></tr></thead><tbody>${
       rows.map(r => `<tr><td>${esc(r.account_id)}</td><td><b>${esc(r.symbol)}</b>${r.kind === "RIGHTS" ? ` <span class="tag">rights</span>` : ""}</td><td class="num">${num(r.quantity)}</td>
         <td class="num">${Number(r.quantity) ? inr(r.cost_basis / r.quantity) : ""}</td><td class="num">${inr(r.cost_basis)}</td><td>${r.sec_status !== "ACTIVE" ? `<span class="tag amber">${esc(r.sec_status.toLowerCase())}</span>` : ""}</td></tr>`).join("")}</tbody></table>`
-      : `<p class="lead">No holdings yet.</p>`;
+      : `<p class="lead">No holdings yet.</p>`);
   } else if (TAB === "orders") {
     const rows = await api("/api/orders");
     p.innerHTML = `<table class="grid"><thead><tr><th>Order</th><th>Account</th><th>Security</th><th>Side</th><th class="num">Quantity</th><th class="num">Limit price</th><th>Status</th></tr></thead><tbody>${
@@ -730,6 +771,42 @@ function chart(pr) {
     <path d="${path("close")}" fill="none" stroke="#9AA3B2" stroke-width="1.6"/><path d="${path("adj_close")}" fill="none" stroke="#1F5FBF" stroke-width="2.2"/>${lab}
     <g font-size="12"><line x1="${L}" x2="${L+22}" y1="${H-B+20}" y2="${H-B+20}" stroke="#9AA3B2" stroke-width="2"/></g></svg>
     <p class="lead" style="margin:4px 0"><span style="color:#9AA3B2;font-weight:700">━</span> price as traded &nbsp; <span style="color:#1F5FBF;font-weight:700">━</span> adjusted for corporate actions</p>`;
+}
+let BOOK_TEXT = "";
+function togglePaste(){ const b = $("#pasteBox"); b.hidden = !b.hidden; if (!b.hidden) $("#bookText").focus(); }
+function pickBook(input){
+  const f = input.files && input.files[0]; if (!f) return;
+  if (f.size > 2e6) { $("#bookResult").innerHTML = `<div class="state red"><p>That file is ${(f.size/1e6).toFixed(1)} MB; the limit is 2 MB.</p></div>`; return; }
+  const r = new FileReader(); r.onload = () => checkBook(String(r.result), f.name); r.readAsText(f); input.value = "";
+}
+async function checkBook(text, name){
+  BOOK_TEXT = text; const box = $("#bookResult");
+  box.innerHTML = `<p class="lead">Checking…</p>`;
+  const r = await api("/api/book/check", {method:"POST", body: JSON.stringify({csv: text})});
+  if (!r.ok) {
+    box.innerHTML = `<div class="state red"><h2>${r.error_count} problem${r.error_count === 1 ? "" : "s"} in ${name ? esc(name) : "these holdings"}. Nothing was loaded.</h2>
+      <p>Fix ${r.error_count === 1 ? "it" : "them"} and upload again. Rows are numbered as in a spreadsheet (the header is row 1).</p>
+      <table class="grid errs"><thead><tr><th class="num">Row</th><th>Column</th><th>Problem</th></tr></thead><tbody>${
+        r.errors.map(e => `<tr><td class="num">${e.row ?? ""}</td><td>${esc(e.column || "")}</td><td>${esc(e.message)}</td></tr>`).join("")}</tbody></table>
+      ${r.error_count > r.errors.length ? `<p>…and ${r.error_count - r.errors.length} more.</p>` : ""}</div>`;
+    return;
+  }
+  box.innerHTML = `<div class="state green"><h2>Ready: ${r.holdings} holding${r.holdings === 1 ? "" : "s"} in ${r.accounts.length} account${r.accounts.length === 1 ? "" : "s"}</h2>
+    <p>${esc(r.accounts.slice(0, 8).join(", "))}${r.accounts.length > 8 ? ` and ${r.accounts.length - 8} more` : ""}.</p>
+    <div class="row"><input class="field" id="bookLabel" maxlength="80" placeholder="Name this book (e.g. Rao family office)" value="${name ? esc(name.replace(/\.(csv|txt)$/i, "")) : ""}">
+    <button class="btn primary" onclick="loadBook()">Load these holdings</button></div></div>`;
+}
+async function loadBook(){
+  const label = ($("#bookLabel").value || "").trim() || "your holdings";
+  if (!await ask({title: `Load “${label}”?`, text: "This replaces the current book. Everything applied to it is undone, then every corporate action is worked out again for these holdings. Approvals are asked again; decisions about which source to trust are kept.", ok: "Load holdings"})) return;
+  const r = await api("/api/book", {method:"POST", body: JSON.stringify({csv: BOOK_TEXT, label})});
+  toast("Holdings loaded"); OPEN = null; closeSheet(); await refresh(); renderTab();
+  $("#bookResult") && ($("#bookResult").innerHTML = `<div class="state green"><p>${esc(r.summary)}</p></div>`);
+}
+async function sampleBook(){
+  if (!await ask({title: "Go back to the sample book?", text: "Your holdings are replaced by the three sample accounts, and every corporate action is worked out again.", ok: "Use the sample book"})) return;
+  const r = await api("/api/book/sample", {method:"POST"}); toast("Sample book loaded"); await refresh(); renderTab();
+  $("#bookResult") && ($("#bookResult").innerHTML = `<div class="state green"><p>${esc(r.summary)}</p></div>`);
 }
 async function saveRules(){
   const body = {enabled: $("#rOn").checked, structural: [...document.querySelectorAll(".rType:checked")].map(x => x.value),

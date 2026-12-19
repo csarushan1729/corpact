@@ -135,6 +135,26 @@ class Event:
     def type(self) -> CAType:
         return CAType(self.ca_type)
 
+    # Exchanges publish ex- and record dates but not the payment date. Indian companies must pay a
+    # declared dividend within 30 days (Companies Act 2013, s.127), and the record date falls after
+    # the declaration, so record date + 30 days is the latest payment can be expected. Used only when
+    # no source gives the real date; a real date from any source replaces it.
+    PAY_DEADLINE_DAYS = 30
+
+    @property
+    def pay_estimated(self) -> bool:
+        return not self.pay_date and bool(self.record_date or self.ex_date)
+
+    @property
+    def expected_pay_date(self) -> str | None:
+        if self.pay_date:
+            return self.pay_date
+        base = self.record_date or self.ex_date
+        if not base:
+            return None
+        from datetime import date, timedelta
+        return (date.fromisoformat(base) + timedelta(days=self.PAY_DEADLINE_DAYS)).isoformat()
+
     @property
     def label(self) -> str:
         return LABELS[self.type]

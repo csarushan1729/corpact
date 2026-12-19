@@ -81,13 +81,22 @@ def match_event(repo: Repo, n: Notice) -> dict | None:
                        ORDER BY x.received_at DESC LIMIT 1""", n.source, n.source_ref)
     if prev:
         return prev
-    # 2) same security + type + ex-date close enough
+    # 2) same security + type: an exact ex-date wins (so an interim and a final dividend a few weeks
+    #    apart, reported by two exchanges, stay two events); otherwise the closest ex-date within
+    #    the window (a source may report a moved date before the others catch up)
+    best, best_gap = None, None
     for e in repo.rows("SELECT * FROM events WHERE isin=? AND ca_type=? ORDER BY created_at", n.isin, n.ca_type):
         if e["status"] == Status.CANCELLED and n.function != Function.CANCEL:
             continue
-        if not n.ex_date or not e["ex_date"] or _days(n.ex_date, e["ex_date"]) <= MATCH_WINDOW_DAYS:
+        if not n.ex_date or not e["ex_date"]:
             return e
-    return None
+        gap = _days(n.ex_date, e["ex_date"])
+        if n.ca_type == CAType.CASH_DIVIDEND.value and gap:
+            continue        # a company can pay an interim and a final dividend weeks apart: a different
+                            # ex-date is a different dividend (exchanges publish the same ex-date, T+1)
+        if gap <= MATCH_WINDOW_DAYS and (best_gap is None or gap < best_gap):
+            best, best_gap = e, gap
+    return best
 
 
 def _new_event_id(repo: Repo, n: Notice) -> str:

@@ -8,6 +8,8 @@ Two phases, as in real processing:
 """
 from __future__ import annotations
 
+from datetime import date
+
 from ..models import CAType
 from ..money import pretty_money
 from . import base
@@ -19,6 +21,26 @@ def paise_txt(e: str) -> str:
     return f"(CASE WHEN ({e}) < 0 THEN '-' ELSE '' END || printf('%d.%02d', abs({e}) / 100, abs({e}) % 100))"
 
 
+# Income-tax Act s.194: no TDS when the dividends a company pays a resident individual in a financial
+# year (April to March) total ₹10,000 or less (₹5,000 before 1 April 2025). Accounts with a 0% rate
+# (funds, exempt holders) never have TDS; for the rest the year's total from this issuer decides.
+TDS_THRESHOLD = 10000
+
+
+def fy_bounds(ex_date: str) -> tuple[str, str]:
+    y, m = int(ex_date[:4]), int(ex_date[5:7])
+    start = y if m >= 4 else y - 1
+    return f"{start}-04-01", f"{start + 1}-03-31"
+
+
+def prior_fy_gross_sql(ev, acct: str = "p.account_id", isin: str = "p.isin") -> str:
+    lo, hi = fy_bounds(ev.ex_date)
+    eid = ev.event_id.replace("'", "''")
+    return f"""(SELECT COALESCE(sum({PAISE.format(x="e2.gross")}), 0) FROM entitlements e2 JOIN events v ON v.event_id = e2.event_id
+               WHERE e2.account_id = {acct} AND e2.isin = {isin} AND e2.event_id != '{eid}'
+                 AND v.ex_date BETWEEN '{lo}' AND '{hi}')"""
+
+
 INT_QTY = "p.quantity != '' AND p.quantity NOT GLOB '*[^0-9]*' AND length(p.quantity) <= 12"
 
 
@@ -26,7 +48,7 @@ class CashDividendHandler(Handler):
     types = (CAType.CASH_DIVIDEND,)
 
     def phases(self, ev):
-        return [("EX", ev.ex_date), ("PAY", ev.pay_date or ev.ex_date)]
+        return [("EX", ev.ex_date), ("PAY", ev.expected_pay_date)]
 
     def headline(self, ev, repo):
         kind = "special dividend" if str(ev.terms.get("special", "")).lower() in ("1", "true") else "dividend"
@@ -49,7 +71,8 @@ class CashDividendHandler(Handler):
                 raise PlanError(f"dividend {amt} is not plausible against last close {last[1]}")
             f = (last[1] - amt) / last[1]
             self.add_price_factor(rec, repo, ev, ev.isin, f, last)
-            pay = ev.pay_date or ev.ex_date
+            pd = date.fromisoformat(ev.expected_pay_date)
+            pay = f"{'by ' if ev.pay_estimated else ''}{pd.day} {pd:%b %Y}"
             amt_p = amt * 100
             fast_n, fast_where = 0, "0"
             rates = [r["r"] for r in repo.rows(
@@ -62,7 +85,8 @@ class CashDividendHandler(Handler):
                     and int(amt_p) < 10**7:
                 self.conn_rates(repo, bps)
                 g = f"(CAST(p.quantity AS INTEGER) * {int(amt_p)})"
-                t = f"(({g} * r.bp + 5000) / 10000)"
+                t = (f"(CASE WHEN r.bp = 0 OR {g} + {prior_fy_gross_sql(ev)} <= {TDS_THRESHOLD * 100} THEN 0 "
+                     f"ELSE ({g} * r.bp + 5000) / 10000 END)")
                 fast_where = f"{INT_QTY} AND CAST(p.quantity AS INTEGER) != 0"
                 fast_n, bid = rec.sql_insert(
                     "entitlements", ["event_id", "account_id", "isin", "eligible_qty", "gross", "tax", "net", "currency",
@@ -73,32 +97,38 @@ class CashDividendHandler(Handler):
                         FROM positions p LEFT JOIN accounts a USING(account_id)
                         JOIN temp.rate_bp r ON r.tax_rate = COALESCE(a.tax_rate, '0')
                         WHERE p.isin = ? AND {fast_where}""", [ev.event_id, ccy, ev.isin], "dividend entitlement")
-                for e in repo.rows("SELECT * FROM entitlements WHERE event_id=? LIMIT 25", ev.event_id):
-                    tax_txt = f" − {pretty_money(e['tax'], ccy)} TDS" if D(e["tax"]) else ""
+                for e in repo.rows("""SELECT e.*, COALESCE(a.tax_rate, '0') tax_rate FROM entitlements e
+                                      LEFT JOIN accounts a USING(account_id) WHERE e.event_id=? LIMIT 25""", ev.event_id):
+                    rate = D(e["tax_rate"])
+                    tax_txt = (f" − {pretty_money(e['tax'], ccy)} TDS @ {rate * 100:.0f}%" if D(e["tax"]) else
+                               f" (no TDS: ₹{TDS_THRESHOLD:,} yearly threshold not crossed)" if rate else "")
                     if rec.room("Entitlements"):
                         rec.impact("Entitlements", f"{e['account_id']}: {pretty_qty(e['eligible_qty'])} sh × {amt} = "
                                                    f"{pretty_money(e['gross'], ccy)}{tax_txt} → "
-                                                   f"{pretty_money(e['net'], ccy)} receivable, pays {pay}")
+                                                   f"{pretty_money(e['net'], ccy)} receivable, paid {pay}{' (expected)' if ev.pay_estimated else ''}")
                 if fast_n > 25:
                     rec.overflow["Entitlements"] = rec.overflow.get("Entitlements", 0) + fast_n - 25
             ents = []
-            holders = repo.rows(f"""SELECT p.account_id, p.quantity, COALESCE(a.tax_rate, '0') tax_rate
+            holders = repo.rows(f"""SELECT p.account_id, p.quantity, COALESCE(a.tax_rate, '0') tax_rate,
+                                          {prior_fy_gross_sql(ev)} AS prior_paise
                                    FROM positions p LEFT JOIN accounts a USING(account_id)
                                    WHERE p.isin=? AND CAST(p.quantity AS REAL) != 0 AND NOT ({fast_where})
                                    ORDER BY p.account_id""", ev.isin)
             for h in holders:
                 q, rate = D(h["quantity"]), D(h["tax_rate"])
                 gross = money(q * amt)
-                tax = money(gross * rate)
+                below = gross + D(h["prior_paise"]) / 100 <= TDS_THRESHOLD
+                tax = D("0.00") if (rate == 0 or below) else money(gross * rate)
                 net = gross - tax
                 ents.append({"event_id": ev.event_id, "account_id": h["account_id"], "isin": ev.isin,
                              "eligible_qty": q, "gross": gross, "tax": tax, "net": net, "currency": ccy,
                              "status": "PENDING"})
-                tax_txt = f" − {pretty_money(tax, ccy)} TDS @ {rate * 100:.0f}%" if tax else ""
+                tax_txt = (f" − {pretty_money(tax, ccy)} TDS @ {rate * 100:.0f}%" if tax else
+                           f" (no TDS: ₹{TDS_THRESHOLD:,} yearly threshold not crossed)" if rate and below else "")
                 if rec.room("Entitlements"):
                     rec.impact("Entitlements", f"{h['account_id']}: {pretty_qty(q)} sh × {amt} = "
                                                f"{pretty_money(gross, ccy)}{tax_txt} → {pretty_money(net, ccy)} "
-                                               f"receivable, pays {pay}")
+                                               f"receivable, paid {pay}{' (expected)' if ev.pay_estimated else ''}")
             rec.insert_many("entitlements", ents, "dividend entitlement on ex-date holding")
             n = len(ents) + fast_n
             # NYSE/Nasdaq style: reduce BUY limits by the dividend; sells untouched.
@@ -117,7 +147,7 @@ class CashDividendHandler(Handler):
             rec.set_many("orders", "limit_price", px, "ex-dividend adjustment")
             rec.ctx.update(n=n, amt=amt, f=f)
         else:  # PAY
-            bound = repo.one(f"""SELECT count(*) n FROM entitlements e LEFT JOIN cash c
+            bound = repo.one("""SELECT count(*) n FROM entitlements e LEFT JOIN cash c
                                  ON c.account_id = e.account_id AND c.currency = e.currency
                                  WHERE e.event_id = ? AND e.status = 'PENDING'
                                    AND (abs(CAST(COALESCE(c.balance, '0') AS REAL)) >= 9e12

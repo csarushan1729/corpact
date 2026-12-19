@@ -8,7 +8,7 @@ from fake_nse import FakeNse
 
 from corpact.app import build_live
 from corpact.http import HttpClient, NotFound, SourceUnavailable
-from corpact.sources.nse_live import (BHAV_URL, CA_URL, MASTER_URL, NseCorporateActionsApi, parse_bhavcopy,
+from corpact.sources.nse_live import (BHAV_URL, MASTER_URL, NseCorporateActionsApi, parse_bhavcopy,
                                       sync_prices, sync_security_master)
 
 AS_OF = date(2026, 12, 21)        # a Monday
@@ -127,14 +127,20 @@ def test_live_bootstrap_end_to_end(tmp_path):
     assert rep["book"]["stocks_in_book"] == 6            # every announced stock, incl. AGM-only and buyback
     ev = {r["event_id"]: r["status"] for r in engine.repo.rows("SELECT event_id, status FROM events")}
     # policy: routine + today = automatic; late, special or large = waits for a person
-    assert ev["CA-20261221-INFY-DIV"] == "COMPLETED"                     # routine dividend, due today
+    # routine dividend, ex-date today: applied automatically. NSE publishes no payment date; BSE's
+    # actual payment date (ex + 21 days here) fills it, so the cash stays receivable until then
+    assert ev["CA-20261221-INFY-DIV"] == "PARTIALLY_APPLIED"
+    infy = engine.event("CA-20261221-INFY-DIV")
+    assert infy.pay_date == "2027-01-11" and not infy.pay_estimated
+    assert {r["status"] for r in engine.repo.rows(
+        "SELECT status FROM entitlements WHERE event_id='CA-20261221-INFY-DIV'")} == {"PENDING"}
     assert ev["CA-20261218-RELIANCE-BONUS"] == "AWAITING_APPROVAL"       # ex-date 3 days ago: prices already moved
     assert ev["CA-20261222-ITC-DIV"] == "AWAITING_APPROVAL"              # special dividend
     assert ev["CA-20261223-MRF-SPLIT"] == "AWAITING_APPROVAL"            # ₹19 crore of holdings affected
     kinds = [r["kind"] for r in engine.repo.rows("SELECT kind FROM notifications")]
     assert kinds.count("APPROVAL") == 3
     tds = engine.repo.one("SELECT gross, tax FROM entitlements WHERE account_id='CLIENT_RAO'")
-    assert Dec(tds["gross"]) == Dec("1010.50") and Dec(tds["tax"]) == Dec("101.05")
+    assert Dec(tds["gross"]) == Dec("1010.50") and Dec(tds["tax"]) == 0      # under the ₹10,000 yearly TDS threshold
     assert engine.approve("CA-20261218-RELIANCE-BONUS", "checked the NSE circular") == "COMPLETED"
     q = engine.repo.one("SELECT quantity FROM positions WHERE account_id='ALPHA_FUND' AND isin='INE002A01018'")
     assert q["quantity"] == "2000"
@@ -152,12 +158,13 @@ def test_live_source_outage_alerts_once_and_recovers(tmp_path):
     for _ in range(3):
         runner.poll(AS_OF)
     kinds = [r["kind"] for r in engine.repo.rows("SELECT kind FROM notifications")]
-    assert kinds.count("SOURCE_DOWN") == 1
+    assert kinds.count("SOURCE_DOWN") == 2                      # one message per source (NSE, BSE), not per poll
     assert engine.source_states()["NSE_API"]["consecutive_failures"] == 3
+    assert engine.source_states()["BSE_API"]["consecutive_failures"] == 3
     fake.block = False
     runner.client.breakers.clear()
     runner.poll(AS_OF)
-    assert [r["kind"] for r in engine.repo.rows("SELECT kind FROM notifications")].count("SOURCE_RECOVERED") == 1
+    assert [r["kind"] for r in engine.repo.rows("SELECT kind FROM notifications")].count("SOURCE_RECOVERED") == 2
 
 
 def test_rate_limiter_spaces_requests():
@@ -176,9 +183,8 @@ def test_security_outside_our_universe_is_recorded_not_flagged(tmp_path):
     runner.bootstrap(AS_OF)
     ev = engine.repo.one("SELECT * FROM events WHERE isin='INE999Z01011'")
     assert ev["status"] == "NOT_HELD"
-    n = engine.repo.one("SELECT * FROM notifications WHERE event_id=? ORDER BY id DESC", ev["event_id"])
-    assert n["kind"] == "NOT_HELD" and "SMECO" in n["title"] and "Nothing to do" in n["body"]
-    assert not engine.repo.rows("SELECT * FROM notifications WHERE kind='EXCEPTION' AND event_id=?", ev["event_id"])
+    # listed under "Not in our books", but silent: the exchanges list hundreds of these a window
+    assert not engine.repo.rows("SELECT * FROM notifications WHERE event_id=?", ev["event_id"])
 
 
 def test_failed_apply_can_be_retried_after_data_is_fixed(tmp_path):

@@ -1,338 +1,365 @@
-# corpact: Corporate Actions Processing Engine
+# corpact
 
-A Python system that **learns about corporate actions from several sources, decides what is true, fixes every
-affected data point (positions, prices, orders, cash, security master), proves the fix is correct, and notifies
-you**: *"this corporate action happened → it impacted this → this is what I fixed"*.
-
-It runs as a desk, not a script. In live mode it **watches NSE on its own** (every 5 minutes) and works out
-what each new announcement means for the book. **Routine actions are applied automatically**, and **actions that
-need a person** (mergers, demergers, rights, special or unusually large dividends, late announcements, large holdings)
-**wait for Approve / Reject**. Every change is journaled, so anything can be **undone and re-applied** from the message
-itself. A later amendment or cancellation is reversed and re-applied automatically.
+**A corporate actions desk, written in Python.** It watches the market for corporate actions, works out what
+each one means for a portfolio, fixes every number that changes, checks its own work, and tells you in plain
+words what happened, what it touched and what it fixed. Routine actions go through on their own. Anything risky
+waits for a person to approve. Anything can be undone.
 
 ```
 pip install -e ".[dev]"
-python -m corpact demo        # a full simulated week: 9 corporate actions across 4 data sources
-python -m corpact serve       # live dashboard at http://127.0.0.1:8000  (Process today → Next business day ▸)
-pytest                        # 97 tests, incl. randomized fast-path ≡ reference-path checks
-python -m corpact live-check  # hit the REAL NSE endpoints from your machine, report + record
-python -m corpact serve --live  # dashboard on real NSE data, real clock
-python -m corpact bench --holders 1000000   # latency benchmark
-python -m corpact watch       # real-time: poll every source each second
+python -m corpact serve          # the desk in your browser at http://127.0.0.1:8000 (a sample week)
+python -m corpact serve --live   # the same desk on real NSE data and today's date
+python -m corpact demo           # the sample week in the terminal, start to finish
+pytest                           # 129 tests
 ```
 
 ---
 
-## Two modes
+## What problem this solves
 
-| | **Demo** (`CORPACT_MODE=demo`) | **Live** (`CORPACT_MODE=live`) |
+When a company does something to its shares, a lot of numbers elsewhere quietly become wrong.
+
+Say Reliance announces a **1:1 bonus**. On the ex-date every holder should own twice as many shares. The
+historical prices before that day should be halved, or every chart shows a fake 50% crash. An open order to buy
+500 shares at ₹1,500 should become an order to buy 1,000 at ₹750. The exchange's count of shares outstanding
+doubles. If any one of these is missed, a portfolio is misvalued, a risk model sees a crash that never happened,
+or an order executes at a price nobody intended.
+
+A **dividend** works differently. The share count stays the same, but every holder is now owed cash. Some of them
+have tax withheld, the share price drops by the dividend on the ex-date, and the money arrives weeks later. A
+**demerger** creates a brand-new security out of thin air and has to split the original purchase cost between the
+two. A **merger** makes one security disappear entirely.
+
+These are corporate actions. A desk at a bank or fund has to catch every one, apply it correctly, on the right
+day, to every account, and be able to prove it. That's what this system does.
+
+## How it works, start to finish
+
+### 1. Finding out
+
+The system doesn't wait to be told. In live mode it **asks both Indian exchanges, NSE and BSE, every five
+minutes** for corporate actions from ten days back to sixty days ahead. It also keeps NSE's full list of listed
+companies (so it knows every ISIN), BSE's list of companies (BSE identifies a company by a six-digit scrip code,
+so this is how a BSE announcement is matched to an ISIN), and NSE's official daily closing prices, which it
+needs for price adjustments.
+
+Asking two exchanges is the point. Every action is announced on both, and the system checks that they say the
+same thing before it touches a holding. It also gets something NSE doesn't publish: BSE lists the **actual
+payment date** of a dividend.
+
+Neither exchange makes this easy. NSE's API only answers clients that look like a browser session; BSE's sits
+behind a firewall that turns away anything without a browser's headers. Both limit how fast you can call them and
+sometimes block cloud servers. So every call goes through one careful client (`corpact/http.py`):
+
+- It visits the NSE home page first to pick up the cookies the API insists on, and does that again if they expire.
+- It retries timeouts and server errors with growing, randomised waits, and respects NSE's "try again in N
+  seconds".
+- It rate-limits itself, and if NSE keeps failing it stops calling for a minute instead of hammering it
+  (a circuit breaker).
+- It keeps a copy of every response with a fingerprint and timestamp, so you can audit exactly what NSE said, or
+  replay a recorded day later.
+
+When an exchange goes down you get one "source down" message and later one "source back" message, never a
+flood. If BSE is unreachable, NSE alone keeps the desk running.
+
+In practice no desk trusts a single feed, so the sample week also reads three other kinds of source, each with its
+own adapter:
+
+| Source | Format | How much we trust it |
 |---|---|---|
-| Corporate actions | sample NSE CSV, MT564, vendor files | **NSE corporate-actions API** (`/api/corporates-corporateActions`) |
-| Security master | 10 seeded names | **NSE `EQUITY_L.csv`**: every listed equity with real ISINs |
-| Prices | simulated | **NSE bhavcopy** (UDiFF zip): official closes, last ~20 sessions |
-| Clock | scripted week, 18 to 29 Dec 2026 | real IST date, polls every 15 min, prices refreshed after 18:30 |
-| Holdings | seeded | demo book in every stock that **really** has an action announced (no real book is public) |
+| NSE (exchange) | its daily file, or the live API | High |
+| BSE (exchange) | its live API | High |
+| Custodian / depository | SWIFT **MT564**, the bank-to-bank standard for corporate-action notices | High |
+| Two data vendors | JSON | Lower |
+| Anything else | `POST /api/notices` | You decide |
 
-Same engine, same handlers, same notifications. Live mode only swaps the sources and the clock.
+Each adapter turns its format into the same simple "notice". Reading the exchanges takes the most work, because
+the important part is free text, and the two write the same thing differently:
 
-## Live integration and API engineering
+| | NSE | BSE |
+|---|---|---|
+| Split | `Face Value Split (Sub-Division) - From Rs 10/- To Rs 1/-` | `Stock Split From Rs.10/- to Rs.1/-` |
+| Bonus | `Bonus 1:1` | `Bonus issue 1:1` |
+| Dividend | `Dividend - Rs 21.50 Per Share` | `Final Dividend - Rs. - 21.5000` |
+| Interim + special | one line: `Interim Dividend - Rs 6.25 Per Share/Special Dividend - Rs 10 Per Share` | two rows |
+| Rights | `Rights 1:14 @ Premium Rs 553/-` | `Right Issue of Equity Shares` (no terms) |
 
-**Consuming external APIs** (`corpact/http.py`, `corpact/sources/nse_live.py`). NSE's endpoints are browser-gated,
-rate-limited, and block many cloud IPs, so every call goes through one resilient client:
+One parser reads both. Dividends paid on the same day are added together whichever way they're listed, so NSE's
+one line and BSE's two rows agree at ₹16.25. A BSE rights notice without terms still counts: it confirms the
+action and its dates, and NSE supplies the ratio and price. The parser recognises things that aren't corporate
+actions at all (an AGM notice, say), and sends buybacks (where each holder has to choose) to a person. If it
+meets a sentence it can't understand, or a BSE scrip code it can't map to an ISIN, it says so instead of
+guessing.
 
-* **Session warm-up:** loads an nseindia.com page first to get the cookies the API demands, and warms up again
-  automatically on 401/403.
-* **Timeouts** (connect 5 s, read 15 s) and **retries** with exponential backoff and full jitter on timeouts, 429 and
-  5xx, honouring `Retry-After`.
-* **Token-bucket rate limit** per host, and a **circuit breaker** per host (5 failures → stop calling for 60 s →
-  half-open probe). A 404 (bhavcopy on a holiday) is "no file", not a host failure.
-* **Raw archive:** every response is stored with its sha256 and fetch time, for audit.
-  **Record/replay** (`CORPACT_HTTP_MODE=live|record|replay`) replays real recorded NSE data where NSE is unreachable.
-* **Tolerant parsing:** case- and space-insensitive field lookup with fallbacks. Real-world subjects like
-  `"Annual General Meeting/Dividend - Rs 2"` and `"Interim … Rs 5/Special … Rs 10"` (summed) are handled, and
-  anything unrecognised becomes an `UNPARSED` notice for review instead of a crash.
-* **Source health:** every source is tracked UP/DOWN with consecutive failures. One `SOURCE_DOWN` alert when it
-  drops and one `SOURCE_RECOVERED` when it's back, never a flood. Shown in the dashboard's *Sources & health* tab
-  and at `GET /api/sources/health` (per-host p50/p99, retries, breaker state).
+Reading the same file twice does nothing: notices are recognised by their content.
 
-**Exposing APIs** (`corpact/api.py`, `corpact/webhooks.py`):
+### 2. Deciding what's true
 
-* **Outbound webhooks:** `POST /api/webhooks {url, min_severity, kinds}` returns a signing secret (shown once).
-  Every notification is POSTed with `X-Corpact-Signature: sha256=HMAC(secret, timestamp.body)`,
-  `X-Corpact-Timestamp` and `X-Corpact-Delivery`. Deliveries happen on a background worker, retry with backoff
-  (10 s → 30 s → 90 s …), go DEAD after 6 attempts, and every attempt is logged at
-  `GET /api/webhooks/{id}/deliveries`. A reference `verify()` with replay-window protection is included.
-* **Server-Sent Events:** `GET /api/stream` pushes each notification the moment it's written, with resume via
-  `Last-Event-ID` and a heartbeat. The dashboard uses it instead of polling.
-* **API key:** set `CORPACT_API_KEY` and every state-changing endpoint requires `X-API-Key` (constant-time compare).
-* **Idempotency:** `POST /api/notices` honours `Idempotency-Key`, so a retried push can't create a second notice.
-* OpenAPI docs at `/docs`; `GET /api/metrics` gives processing latency percentiles.
+Different sources describe the same event differently, sometimes wrongly, and they change their minds. All notices
+about one event are merged **field by field** into one "golden record". Notices belong to one event when they're
+about the same company and the same kind of action, with the same ex-date. Splits, mergers and the like may also
+match on an ex-date within a few weeks, because a source can report a moved date before the others catch up.
+Dividends never do: a company can pay an interim and a final dividend weeks apart, and both exchanges always
+publish the same ex-date, so a different date means a different dividend.
 
-**Verifying against the real NSE.** Run `python -m corpact live-check` from a machine that can reach nseindia.com
-(an Indian home connection works best). It calls each real endpoint and reports pass/fail and latency, lists every
-subject it couldn't parse, runs the full pipeline on the real data, and records the responses to `data/recorded/`
-for replay.
+- **Gaps get filled.** NSE might say only "Demerger"; the custodian adds the ratio and the new company's ISIN.
+  Together they make a complete event.
+- **Corrections replace what came before.** A custodian's `REPL` message replaces its earlier `NEWM`.
+- **Disagreements are settled by trust.** If the trusted sources agree, they win and the disagreeing vendor is
+  noted. If they don't agree (NSE says ₹21.50, BSE says ₹25), the event is **not applied**. It goes to a person
+  with both versions side by side, and they pick one.
+- **Confirmation.** One trusted source, or two vendors that agree, is enough. A lone vendor waits. If the ex-date
+  arrives first, an urgent alert goes out, and the event is applied late once confirmed.
 
-**Deploy:** `render.yaml` defines two services: `corpact` (demo) and `corpact-live` (real NSE, Singapore region,
-API key auto-generated). If NSE blocks Render's IPs, the Sources tab shows it. Then commit `data/recorded/` from
-`live-check` and set `CORPACT_HTTP_MODE=replay`.
+### 3. Deciding whether a person needs to look
 
----
+Not every action deserves the same treatment. An ordinary ₹10 dividend from a large company is routine. A merger,
+which makes one security vanish, is not. So before anything is written, every confirmed action passes through an
+**approval policy**:
 
-## The brief, answered
+| Needs a person when… (defaults) | Why |
+|---|---|
+| it's a merger, demerger, rights issue, consolidation, delisting or stock dividend | these change *what* you own, not just how many |
+| it's a special dividend, or larger than 5% of the share price | a common data-entry mistake, with real money attached |
+| it was announced more than a day after its ex-date | prices have already moved; worth checking before rewriting history |
+| the holdings affected are worth more than ₹50 lakh | size alone justifies a second pair of eyes |
 
-> *"Whenever corporate actions happen, some data points change: number of stocks, prices, whatever. How will your
-> system first get that information? Based on that information, change the relevant item and notify us that this
-> corporate action happened, this has impacted this, and I have fixed this. How will it fix?"*
+Everything else (ordinary dividends, bonus issues, splits, ticker changes) goes through automatically on its date.
+The rules can be changed in the **Approval rules** tab or with `PUT /api/policy`.
 
-### 1. How the system gets the information
+An action that needs a person shows up under **Needs you**. It says why, previews exactly what it will change,
+and has **Approve** and **Reject** buttons. Each approval covers one exact version of the terms: if a source
+corrects the figures after you approved, it comes back to you, because you approved something different. A
+rejected action can still be approved later. Every decision is kept with the note the person wrote.
 
-In practice no single feed can be trusted. Desks take the same event from several places and cross-check them, so
-corpact has one adapter per source. Every adapter turns its own format into the same `Notice`:
+### 4. Fixing the numbers
 
-| Source | Format | Trust | What's interesting |
-|---|---|---|---|
-| **Exchange** (NSE) | Daily corporate-actions CSV | Tier 1 | `PURPOSE` is free text (`"Face Value Split (Sub-Division) - From Rs 10/- To Rs 1/-"`, `"Rights 1:14 @ Premium Rs 553/-"`), parsed with regexes. No ISIN, so symbols are resolved through the security master (including old tickers). AGMs and similar non-events are skipped; buybacks are recognised as *voluntary* and routed to ops. |
-| **Custodian / depository** | SWIFT ISO 15022 **MT564** | Tier 1 | Real tag parsing: `:22F::CAEV//DVCA`, `:23G:NEWM/REPL/CANC`, `:92F::GRSS//INR21,5` (decimal comma), `:92D::NEWO//155,/100,`, `:98A::XDTE//`, and the `SECMOVE` sequence that names the spun-off / acquiring security. |
-| **Data vendors** (×2) | JSON lines | Tier 2 | Vendor event codes mapped to the canonical types. |
-| **Push API** | `POST /api/notices` | configurable | For webhooks or internal systems. |
+Each kind of action has a handler that knows what changes:
 
-Polling is idempotent: notices are de-duplicated by content hash, so reading the same file twice does nothing.
-
-### 2. Deciding what is true (the golden record)
-
-Notices about the same event (same ISIN + type, ex-date within 30 days, or the same source reference) are merged
-**field by field** into one golden record:
-
-* **Gaps get filled.** NSE says only "Demerger"; the custodian MT564 supplies the ratio and the new ISIN. Together they
-  make one complete event.
-* **Amendments replace earlier versions.** Each source's latest notice is its current view (`REPL` replaces `NEWM`).
-* **Disagreements** are settled by trust tier. If the tier-1 sources agree, they win and the dissent is flagged. If they
-  don't agree, or only vendors disagree, the event goes to **EXCEPTION** and is **not applied** until ops resolves it.
-* **Confirmation** needs one tier-1 source or two agreeing vendors. A single vendor record waits as
-  `PENDING_CONFIRMATION`. If the ex-date arrives first, a critical alert goes out, and the event is applied late once
-  it is confirmed.
-
-### 3. How it fixes: one handler per action type
-
-Each handler builds a plan, and the engine runs **plan → apply → verify → commit** inside a single SQLite
-transaction. If any check fails, everything rolls back and the event goes to EXCEPTION.
-
-| Action | Positions | Price history | Open orders | Cash | Security master |
+| Action | Holdings | Price history | Open orders | Cash | Security master |
 |---|---|---|---|---|---|
-| **Stock split / reverse split** | qty × n/o, fractions → cash-in-lieu, cost basis kept | × o/n | qty × m, limit ÷ m (buys rounded down, sells rounded up to the tick); orders that round to 0 shares are cancelled | cash-in-lieu | shares outstanding, face value |
-| **Bonus / stock dividend** | qty × (o+n)/o | × o/(o+n) | same as split | cash-in-lieu | shares outstanding |
-| **Cash dividend** (2 phases) | none | × (P−D)/P | BUY limits lowered by D | **Ex-date:** entitlement per holder (gross, withholding tax, net). **Pay date:** cash credited | none |
-| **Rights issue** | credit a tradeable RIGHTS instrument, floor(q·n/o) | × TERP/P | limits × factor | none | new RIGHTS security |
-| **Spin-off / demerger** | child shares credited; **cost basis split** between parent and child | × (1 − child value share) | parent limits × factor | cash-in-lieu | new child security |
-| **Merger** | target closed, acquirer shares credited, cost carried over | none | target orders cancelled | cash-in-lieu + cash leg | target delisted, acquirer shares outstanding updated |
-| **Symbol change** | unchanged (keyed by ISIN) | continuous | unchanged | none | symbol/name; old ticker kept so feeds still resolve |
-| **Delisting** | flagged for review | none | cancelled | none | status DELISTED |
+| Split / consolidation | shares × ratio; fractions paid out as cash; cost unchanged | rescaled | quantity and limit rescaled to the tick; orders too small to survive are cancelled | cash for fractions | shares outstanding, face value |
+| Bonus / stock dividend | shares × (old+new)/old | rescaled | same as a split | cash for fractions | shares outstanding |
+| Cash dividend | unchanged | × (price − dividend) / price | buy limits lowered by the dividend | owed on the ex-date, paid on the payment date | none |
+| Rights issue | rights credited as a tradeable instrument | adjusted to the theoretical ex-rights price | limits adjusted | none | new rights security |
+| Demerger | new company's shares credited; purchase cost split between the two | adjusted | adjusted | cash for fractions | new security |
+| Merger | old shares closed, acquirer's shares credited, cost carried over | none | cancelled | cash for fractions and any cash portion | old security delisted |
+| Ticker change | unchanged | unchanged | unchanged | none | new name; the old ticker still works |
+| Delisting | flagged for review | none | cancelled | none | marked delisted |
 
-**Price history is never rewritten.** Raw closes are stored unchanged, and each event adds one cumulative
-adjustment factor. The adjusted close is `close × ∏ factors with ex_date > date` (the CRSP approach), so undoing an
-event means deleting one row.
+Two details are worth calling out because they're easy to get wrong.
 
-**Verification after every fix:** holding value is conserved (`old qty × P = new qty × adj P + cash-in-lieu`), cost
-basis is conserved across parent + child and target → acquirer, Σ entitlements = eligible qty × rate,
-net = gross − tax, there are no negative positions, no orders remain on a dead security, and shares outstanding are
-scaled.
+**Dividend tax (TDS).** Indian companies withhold 10% tax on dividends to resident individuals, but only once
+the dividends from that company in the financial year (April to March) go above **₹10,000**. Below that, nothing
+is withheld. (The limit was ₹5,000 before April 2025.) The system adds up each account's dividends from each
+company in the year and withholds only when the total crosses the line.
 
-### 4. How it notifies
+**The payment date.** NSE publishes ex-dates and record dates but **not** the date the money is actually paid.
+BSE does, when it has it, and the golden record takes it from there. When no source has it, the system uses the
+law instead: under the Companies Act 2013 a company must pay within 30 days of *declaring* a dividend, and the
+record date comes after the declaration, so payment is expected by 30 days after the record date at the latest.
+The desk shows that date as an estimate, and a real date from BSE or a custodian replaces it. The cash stays
+"owed", not "paid", until then.
 
-Every notification has the same structure. Each one is stored for the dashboard and audit trail, and is sent to the
-console, a JSONL file, and an optional webhook (`--webhook URL` posts Slack/Teams-compatible `{"text": ...}`):
+**Price history is never overwritten.** The real closing prices stay exactly as they traded. Each action adds one
+adjustment factor, and adjusted prices are calculated from those factors when needed (the standard approach used
+by CRSP). Undoing an action just removes its factor.
 
-```
-✅ [APPLIED] RELIANCE · bonus 1:1 · ex-date processing (9 changes, run cf26ab9ebb)
-WHAT HAPPENED
-  Reliance Industries Ltd (INE002A01018): bonus 1:1.
-  ex 2026-12-22, record 2026-12-22, pay 2026-12-22. Golden record v2 from CUSTODIAN_MT564, NSE.
-IMPACT
-  • Touched: 1 price-history adjustment, 3 positions, 2 open orders, 1 security-master record
-WHAT I FIXED
-  Price history:
-    - 36 bars before 2026-12-22 back-adjusted × 0.500000 (close 2026-12-21: 1556.85 → adj 778.43)
-  Positions:
-    - ALPHA_FUND: 1,000 → 2,000 sh; avg cost 1400.00 → 700.00
-    - BETA_PMS: 333 → 666 sh; avg cost 1500.00 → 750.00
-  Open orders:
-    - ORD-1001 BUY 500 @ 1500.00 → 1,000 @ 750.00
-  Security master:
-    - shares outstanding 13,532,472,634 → 27,064,945,268
-VERIFICATION 5/5 checks passed
-  ✓ Holding value conserved (shares × adj price + cash-in-lieu) (max diff 0.00)
-  ✓ Cost basis conserved (max diff 0.000000)
-  ...
-```
+### 5. Making sure it's right
 
-Other kinds: `ANNOUNCED`, `PENDING`, `EXCEPTION` (with **ACTION NEEDED**), `AMENDED`, `REVERSED`, `CANCELLED`,
-`UNPARSED`.
+Every action runs as **plan → apply → check → commit**, inside one database transaction. If a single check fails,
+nothing is kept: the books are exactly as they were, and the action goes to a person with the reason.
 
-**The desk (dashboard).** Built for operations people, not engineers:
-* **Corporate actions**, grouped by what they need from you: *Needs your decision, Waiting for information,
-  Scheduled, Applied (payment pending), Done, Undone or cancelled*. Each card says, in words, what holders get and
-  who reported it ("1 new share for every 1 held. Reported by NSE exchange file and Custodian (SWIFT MT564).").
-* **Activity**: every message opens with one plain sentence, e.g. "Applied Reliance Industries Ltd's bonus issue
-  1:1: updated 3 holdings, 2 open orders, the price history and the security master. 5 of 5 checks passed."
-  *Show what changed* opens a **ledger**: each old value struck through, then the new value, by account.
-* **A corporate action's page** reads top to bottom:
-  1. the terms and key dates
-  2. a progress line (Announced → Confirmed → Ex-date → Payment)
-  3. a panel saying what's happening and the one thing to do (decide between disputed values, undo, apply again)
-  4. *What it changed* (or *What it will change*: a dry run against today's books)
-  5. **Where this information came from**: each source, when it reported, what it said, and whether it agrees or
-     was used
-  6. history, with the journal and raw data under *Technical details*
+The checks are the invariants an operations person would test by hand:
 
-  A decision can be changed later. If the action was already applied, the old version is undone and the new one
-  applied automatically.
-* **Books**: holdings, open orders, cash, price history (as traded vs adjusted), data-source health, and
-  **Notifications**, where you connect Slack/Teams or any system, send a test and read the delivery log.
+- the value of each holding is the same before and after a split, bonus or consolidation (new shares × adjusted
+  price + cash for fractions = old shares × old price)
+- purchase cost is conserved across a demerger or merger
+- every dividend entitlement equals eligible shares × rate, and net = gross − tax
+- no negative holdings, and no open orders left on a dead security
 
-### 4b. What is automatic and what needs a person
+All amounts use exact decimals, never floating point.
 
-Every confirmed action goes through an **approval policy** before anything is written. The rules are editable in the
-dashboard (**Approval rules** tab) or with `PUT /api/policy`:
+### 6. Telling you
 
-| Rule (default) | Why |
+Every step produces a message, written for a person, not a log file:
+
+> **Applied** Reliance Industries Ltd's bonus issue 1:1: updated 3 holdings, 2 open orders, the price history and
+> the security master. 5 of 5 checks passed. *[Undo] [Show what changed]*
+
+**Show what changed** opens a small ledger: account by account, the old value struck through and the new value
+next to it. The same message goes to the dashboard instantly (Server-Sent Events) and to any connected system:
+Slack, Teams, or your own endpoint. Outgoing messages are signed with HMAC so the receiver can verify they're
+genuine, are retried if the receiver is down, and every delivery attempt is logged.
+
+The kinds of message:
+
+| | |
 |---|---|
-| Mergers, demergers, rights issues, consolidations, delistings, stock dividends always need approval | They change *what* holders own, not just how many |
-| Special dividends, or a dividend above 5% of the last price | Commonly mis-keyed by vendors; large cash impact |
-| Announced more than 1 day after its ex-date | Prices have already moved; check before back-adjusting |
-| Holdings affected worth more than ₹50 lakh | Size alone warrants a second pair of eyes |
+| **Announced** / **Waiting** | a new action has been seen; it's confirmed, or waiting for a second source |
+| **Needs approval** | matches an approval rule; Approve / Reject / preview |
+| **Needs you** | sources disagree, or it couldn't be applied; the message says why and what to do |
+| **Applied** | what changed (including dividend cash being paid), with Undo |
+| **Corrected** | a source changed the terms after it was applied; old version undone, new one applied |
+| **Undone** / **Re-applied** / **Approved** / **Rejected** | a person's decision, with their note |
+| **Couldn't read** | a source said something the parser didn't understand |
+| **Source down** / **Source back** | NSE or another feed stopped or came back |
+| **Not in our books** | an action on a company nobody here holds: nothing to do |
 
-Anything else (ordinary dividends, bonus issues, splits, ticker changes) is applied automatically on its date.
+### 7. Undoing, and when the facts change later
 
-An action that matches a rule goes to **AWAITING_APPROVAL**. A **Needs approval** message says why and carries
-**Approve**, **Reject** and a dry-run preview of exactly what will change. **Approval is tied to the event version**:
-if a source corrects the terms after you approved, the action comes back to you with "it was corrected, needs your
-approval again". **Reject** puts it on hold with your reason, and **Approve after all** is still possible later.
-Every approval and rejection is recorded with the person's note. The header shows how many items need you, and live mode
-shows when NSE was last checked and when it will be checked next.
+Every single change is written to a **journal**: which table, which row, the old value, the new value, why, and
+which run did it.
 
-### 5. Undo, and when the information changes after the fix
+- **Undo.** Any applied action can be undone from its message. The journal is replayed backwards, the message lists
+  exactly what was put back, and the action stays on hold until someone clicks **Apply it again**, which rebuilds
+  exactly the same result (a test checks this).
+- **Corrections.** In the sample week, the custodian changes Infosys's dividend from ₹21.50 to ₹22 *after* it was
+  applied. The system reverses the ₹21.50 changes, asks for approval again, applies ₹22 and reports each step.
+- **Cancellations** restore the books exactly; a test compares every table to its state before the action.
+- If a holding was traded after the action, undoing it removes only that action's effect and warns, instead of
+  wiping out the trade.
 
-**Manual undo.** Any applied event can be undone straight from its "Applied" message, or from its detail page. Every change is replayed
-backwards from the journal, and a `REVERSED` message lists exactly what was put back, for example
-`ALPHA_FUND RELIANCE: quantity 2,000 → 1,000`, `ORD-1001: limit_price 750.00 → 1500.00`, and the price adjustment
-removed. The event goes **ON_HOLD**: the scheduler won't touch it, and new notices won't lift the hold, until a
-person clicks **Apply it again** (on the "Undone" message or the detail page). Re-applying keeps any earlier ops decision (e.g. "trust VENDOR_A") and rebuilds exactly
-the same state, which a test checks.
+## The desk
 
-**Automatic amendment / cancellation.**
+The browser page is built for an operations person who has never seen the code.
 
-Every field change is journaled with its before/after value, reason, run ID and event version. When a tier-1 source
-amends an event that has already been processed, the engine **replays the journal backwards**, applies the new
-version, and reports both steps. In the demo, Infosys's dividend is amended from ₹21.50 to ₹22.00 *after* the
-ex-date: 5 changes are reversed, then 5 are re-applied. A cancellation restores the state exactly, and a test proves
-every table is identical to its pre-event state. If someone traded the position after the event, reversal removes only this
-event's delta and raises a warning instead of overwriting the trade.
+- **The header** shows today's date, whether it's watching NSE and BSE (and when it last checked and will next check),
+  and a red **"N need you"** button when something is waiting.
+- **Corporate actions** on the left, grouped by what they need from you: *Needs you, Waiting for information,
+  Scheduled, Applied (payment pending), Done, Undone/rejected/cancelled, Not in our books*. Each card says in words what holders get and
+  who reported it.
+- **Activity** on the right: every message, filterable (*Needs you*, *Changes to the books*, *Approvals,
+  corrections, undo*), with its buttons right on it.
+- **An action's page** reads top to bottom: the terms and dates; a progress line (first reported → confirmed →
+  approved → ex-date → payment); a panel saying what's happening and the one thing to do; what it changed (or
+  will change); where every piece of information came from and whether the sources agree; and the full history,
+  with the raw journal under *Technical details*.
+- **Tabs** at the bottom: holdings, open orders, cash, price history (as traded vs adjusted), data-source
+  health, approval rules, and notifications (connect Slack or a webhook, send a test, see deliveries).
 
----
+## Your own holdings
 
-## Latency
+The holdings tab has **Upload holdings**: a CSV of `account, symbol, quantity`, optionally `avg_cost` and
+`tds_rate` (download the template from the same place; `samples/holdings_example_live.csv` is a real-looking book
+with Bosch, whose bonus 3:1 and split ₹10→₹2 share an ex-date, and GAIL, with an interim dividend).
 
-Two latencies matter, and they are different problems.
+- The whole file is checked first. Every problem is listed by row ("'RELIANCEE' isn't a listed NSE symbol. Did
+  you mean RELIANCE?", "TDS is a percentage: write 10 for 10%", "MY_FUND holds INFY on row 3 already"), and if
+  there's any problem, nothing is loaded.
+- Loading replaces the book. Everything done to the old one is undone first, newest change first, from the
+  journal, so no trace of it is left in prices or the security master. Then every corporate action is worked out
+  again for the new holdings, as held from the start of the window (live) or of the sample week. Decisions about
+  which source to trust are kept, because they're about the data. Approvals are asked again, because they were
+  given for a different book: ₹50 lakh of holdings in one book might be ₹5 lakh in another.
+- Actions on companies the book doesn't hold go to **Not in our books**, silently. The exchanges list hundreds of
+  actions in a window; a 15-stock book should see its own and nothing else, including disagreements about
+  companies it doesn't hold.
+- Live mode can switch back with **Use the sample book again**; the sample week has **Reset demo**.
 
-**1. Detection: how soon after an announcement the books are right.** If you poll once a day, the worst case is
-24 hours, so the speed of the processing code barely matters. corpact is event-driven:
+## Two modes, one engine
 
-| Path | Measured |
+| | Sample week (`demo`) | Live (`--live`) |
+|---|---|---|
+| Corporate actions | sample NSE, MT564 and vendor files | **NSE's and BSE's corporate-actions APIs**, every 5 minutes |
+| Companies | 10 well-known names | **every NSE-listed equity**, from NSE's own list |
+| Prices | simulated | **NSE's official daily closing prices** (bhavcopy), refreshed after 18:30 |
+| Date | a scripted week, 18–29 Dec 2026; you step through it | today, in India time |
+| Holdings | three sample accounts, or yours | three sample accounts holding every stock with an action, or yours |
+
+Until you upload your own, live mode uses a **sample book**: three accounts (a fund, a PMS account, and an
+individual) holding every stock with an action in the window. The book is treated as bought ten days ago at that
+day's closing price. That makes catching up honest: a dividend that went ex last week really was owed to these
+holdings, so the system applies it, late, and the approval rules flag it as late.
+
+Everything else (the golden record, approvals, handlers, checks, journal, messages) is the same code in both
+modes.
+
+**Try the sample week:** open the desk, press **Run today**. Infosys's dividend is waiting for approval (the
+holdings are worth more than ₹50 lakh). TCS's dividend is waiting for a decision, because one vendor says ₹24
+and another says ₹42. Approve one, decide the other, then press **Next business day** a few times and watch the
+Infosys correction arrive, get undone, come back for approval and get re-applied.
+
+## Speed
+
+Two kinds of speed matter here, and they're different problems.
+
+**How soon the books are right after an announcement.** If you check once a day, the worst case is a day, however
+fast the code is. corpact is event-driven: a notice pushed to `POST /api/notices` is reconciled, applied, checked
+and announced in about **20 ms** (p99 ≈ 32 ms) for a typical stock with a thousand holders. A file dropped into a
+watched folder is picked up in about 160 ms.
+
+**How long one action takes across a huge book.** This is what has to finish between the ex-date cut-over and the
+market opening. `python -m corpact bench --holders 1000000`, with a million holders and a hundred thousand open
+orders, every change journaled and checked, on a 2-core machine:
+
+| Action | Changes | Time |
+|---|---|---|
+| Split 10:1 | 1.2 million | ≈ 5 s (the first version took 39 s) |
+| Bonus 1:1 | 1.2 million | ≈ 5 s |
+| Split 3:2, with fractions paid in cash | 1.25 million | ≈ 6 s |
+| Dividend, ex-date (entitlements + tax) | 1.05 million | ≈ 7 s |
+| Dividend, payment (a million cash credits) | 2 million | ≈ 10 s |
+
+The speed comes from doing the common, exact cases (whole-number ratios, whole-paise dividends) as a few
+set-based SQL statements in exact integer arithmetic instead of a million Python loop iterations, while the
+awkward rows (fractions, odd lots) still go through careful per-row decimal code. Before-and-after values are
+written to the journal in the same statements, so the fast path is just as auditable and reversible. To make sure
+the fast path is never wrong, the tests run both paths on randomly generated portfolios and require identical
+results. Building that test caught two ordering bugs and one genuine rounding bug in the original code (a 1:7
+consolidation of 14 shares gave 1 share instead of 2).
+
+## Using it from other systems
+
+All of it is available over HTTP (FastAPI; interactive docs at `/docs`):
+
+| | |
 |---|---|
-| `POST /api/notices` (push / webhook) → golden record → EX + PAY applied → notified, typical stock (1k holders) | **p50 ≈ 16–20 ms, p99 ≈ 32 ms** |
-| New file in a feed folder with `corpact watch --interval 0.25` | **≈ 160 ms**, mostly the poll wait |
+| `GET /api/events`, `GET /api/events/{id}` | actions, with every source's version and the journal |
+| `POST /api/events/{id}/preview` | dry run: what would change, without writing anything |
+| `POST …/approve`, `…/reject`, `…/resolve`, `…/reverse`, `…/reapply`, `…/retry` | the desk's buttons |
+| `GET` / `PUT /api/policy` | the approval rules |
+| `POST /api/book/check`, `POST /api/book`, `GET /api/book/template` | check, then load, a holdings file (all-or-nothing; 422 lists every problem) |
+| `POST /api/notices` | push a notice in (supports `Idempotency-Key`) |
+| `GET /api/stream` | live messages as Server-Sent Events, resumable with `Last-Event-ID` |
+| `POST /api/webhooks` | subscribe; returns a signing secret once |
+| `GET /api/positions`, `orders`, `cash`, `securities`, `prices/{isin}`, `notifications` | the books |
+| `GET /api/sources/health`, `GET /api/metrics` | feed health, latency percentiles |
 
-**2. Processing: how long one event takes to fix every affected holding.** This is what must finish between the
-ex-date cut-over and the market pre-open. `python -m corpact bench --holders 1000000`, on-disk SQLite (WAL), every
-change journaled and verified, 2 vCPU:
+Set `CORPACT_API_KEY` and every endpoint that changes something requires an `X-API-Key` header.
 
-| Event (1,000,000 holders, 100,000 open orders) | Changes | Time |
-|---|---|---|
-| Split 10:1 | 1.2M | **≈ 4.5–5 s** (first version: 39 s) |
-| Bonus 1:1 | 1.2M | ≈ 4.5–5.5 s |
-| Split 3:2 (5% odd lots → fractions, cash-in-lieu) | 1.25M | ≈ 6 s |
-| Cash dividend, ex-date (entitlements + tax) | 1.05M | ≈ 7 s |
-| Cash dividend, pay-date (credit 1M cash balances) | 2.0M | ≈ 10 s |
-| Amendment after payment (reverse 3M changes + re-apply) | 3M+ | ≈ 25 s |
+## Running it
 
-How it gets there:
+- `python -m corpact live-check` calls the real NSE and BSE endpoints from your machine and reports what worked,
+  how long it took, how many actions both exchanges confirmed, and any announcements it couldn't parse. It also records the responses so they can be replayed (an
+  Indian home connection works best; NSE often blocks cloud servers).
+- `render.yaml` deploys two services: the sample week, and live mode (Singapore region, API key generated
+  automatically). If NSE blocks the server, the Data sources tab shows it, and recorded data can be replayed with
+  `CORPACT_HTTP_MODE=replay`.
 
-* **Set-based fast path.** For the exact cases (integer split and bonus ratios, whole-paise dividends, basis-point tax
-  rates), the new values are computed **inside SQLite in exact 64-bit integer arithmetic** (shares, paise,
-  5-paise ticks) by a handful of `INSERT … SELECT` / `UPDATE … FROM` statements instead of 1M Python iterations.
-  Rows that need judgement (fractional entitlements → cash-in-lieu and cost split, non-integer holdings) go through the
-  per-row Decimal path. The partition is computed **before** any write.
-* **Bulk journal.** Before/after images go to `journal_bulk` in the same statement that computes them, so set-based
-  changes stay fully auditable and reversible, also set-based.
-* **Verification as SQL identities.** For example `new × den == old × num` for every row, and Σ gross = Σ qty × rate
-  in integer paise. These are exact checks, not samples.
-* **No per-holder text.** Notifications keep 25 lines per category plus "… and N more"; the full detail lives in the
-  journal. Previously a 1M-holder event built a 1M-line message.
-* **Smaller costs:** cached schema metadata (was one `PRAGMA` per write), batched `executemany` for everything else,
-  targeted reads of only the rows touched, `synchronous=NORMAL` + WAL.
-* **Correctness guard.** The fast path can be switched off (`handlers.base.FAST_PATH`). The test suite runs both paths
-  on randomized portfolios (fractions, tiny orders, mixed tax rates, odd prices) and requires identical results.
-  Building this caught two ordering bugs in the fast path and one real precision bug in the original Decimal code
-  (1:7 consolidation: 14 × (1/7) = 1.999… floored to 1 share). Every phase also records its timing in `phase_runs`,
-  exposed at `GET /api/metrics` (p50/p99) and printed in each notification.
-
-**The next order of magnitude** (not built here, see `docs/DESIGN.md`): run on Postgres and shard the holdings
-update by account range across workers, and **pre-stage** each confirmed event the night before (the plan is
-deterministic once terms and the record-date book are known), so the ex-date cut-over is a single swap.
-
----
-
-## What the demo week shows
-
-`python -m corpact demo` runs Fri 18 → Tue 29 Dec 2026. Each day it polls the feeds, processes what is due, then
-simulates the market close:
-
-| Event | Sources | What it demonstrates |
-|---|---|---|
-| RELIANCE bonus 1:1 | NSE + MT564 | Agreement, positions doubled, orders re-sized, history halved |
-| INFY dividend ₹21.50 → **₹22** | MT564 + vendor A, then MT564 `REPL` | **Needs approval** (holdings > ₹50 lakh), then **amendment after processing**: reversed, **asks for approval again**, re-applied |
-| MRF split 10:1 | NSE only | Exchange text parsing (face value ₹10 → ₹1), face value updated |
-| TCS dividend 24 vs **42** | vendor A vs vendor B | **Conflict → EXCEPTION**, held through the ex-date, resolved by ops, applied late |
-| YESBANK consolidation 1:10 | vendor A, then MT564 a day after the ex-date | **Unconfirmed at ex-date → alert → applied late**; cash-in-lieu; 5-share order cancelled |
-| ITC demerger → ITCHOTELS | NSE ("Demerger", no terms) + MT564 + vendor B | **Field-level merge**, new security, cost-basis apportionment |
-| IDFC → IDFC FIRST Bank 155:100 | MT564 + vendor B | Merger: target closed and delisted, fractions paid in cash, orders cancelled |
-| BHARTIARTL rights 1:14 @ ₹558 | NSE (FV + premium) + vendor A | TERP adjustment, RIGHTS instrument created |
-| ZOMATO → ETERNAL | MT564 + vendor B | Symbology: the old ticker still resolves |
-| TCS "Buy Back" | NSE | Voluntary event: routed to ops instead of being auto-applied |
-
-In `python -m corpact demo` the scripted ops desk approves each item that needs approval; in the dashboard you do it
-yourself. At the end: 9/9 events COMPLETED, 85 journaled field changes (5 of them reversed by the amendment), every
-verification check passed.
-
-## API
-
-`GET /api/events`, `GET /api/events/{id}` (golden record + each source's view + journal), `POST /api/events/{id}/preview`
-(dry run), `POST /api/events/{id}/approve` / `reject` `{note}`, `POST /api/events/{id}/resolve` `{source | terms, note}`,
-`POST /api/events/{id}/reverse` / `reapply` / `retry`, `GET|PUT /api/policy`,
-`POST /api/notices`, `POST /api/ingest`, `POST /api/run`, `POST /api/clock/advance`, `GET /api/prices/{isin}`
-(raw + adjusted), `GET /api/positions | orders | cash | securities | notifications`. OpenAPI docs are at `/docs`.
-
-## Layout
+## What's where
 
 ```
 corpact/
-  sources/      nse_live.py (real NSE APIs) · nse_csv.py · mt564.py · vendor_json.py
-  http.py       resilient client: retries, rate limit, circuit breaker, record/replay
-  live.py       live runner: real clock, bootstrap, scheduler     webhooks.py  signed outbound webhooks
-  golden.py     multi-source reconciliation, amendments, cancels - what is true
-  handlers/     share_events.py · dividend.py · restructuring.py - how each action is fixed + verified
-  ledger.py     journaled, optimistic-checked, reversible writes - how a fix can be undone
-  engine.py     scheduling by ex/pay date, atomic phases, catch-up, alerts
-  notify.py     console · JSONL · webhook
-  api.py + static/index.html   FastAPI + dashboard
-samples/feeds/  sample NSE CSVs, MT564 files, vendor feeds
-tests/          93 tests: parsers, golden record, every handler, reversal, idempotency, API,
-                randomized differential tests (fast SQL path ≡ per-row Decimal path),
-                live integration against a fake NSE (cookie gating, 503/429/timeouts, IP block,
-                holidays), webhooks (signature, retry, dead-letter), SSE, auth, idempotency
-corpact/bench.py  latency benchmark
-docs/DESIGN.md  design decisions, trade-offs, what production would add
+  sources/      one adapter per source: nse_live.py and bse_live.py (the real exchange APIs), nse_csv.py
+                (also the shared parser for both exchanges' wording), mt564.py, vendor_json.py
+  http.py       the careful HTTP client: cookies, retries, rate limit, circuit breaker, record/replay
+  golden.py     merging sources into one golden record: what is true
+  engine.py     scheduling by date, the approval policy, atomic phases, undo, alerts, messages
+  handlers/     share_events.py, dividend.py, restructuring.py: how each action is fixed and checked
+  ledger.py     the journal: every change recorded, and replayed backwards to undo
+  live.py       live mode: today's date, the five-minute watch, the sample book
+  book.py       reading and checking an uploaded holdings file
+  describe.py   turns journal rows into the "old → new" ledger people read
+  notify.py, webhooks.py   messages to the console, a file, Slack/Teams, signed webhooks
+  api.py, static/index.html   the HTTP API and the desk
+tests/          129 tests: every parser and handler (on the exchanges' real wording), the golden record,
+                NSE and BSE agreeing and disagreeing, approvals, undo and corrections, tax thresholds,
+                holdings upload, the API, webhooks, the stream, live mode against a fake NSE and BSE
+                (cookie gating, BSE's firewall, rate limits, outages, holidays), and fast path = careful path
+docs/DESIGN.md  the reasoning behind the design, and what a production version would add
 ```
 
-*Tickers and ISINs are used for realism. All prices, holdings and corporate-action events here are synthetic.*
+*In the sample week, tickers and ISINs are real but prices, holdings and events are made up. In live mode the
+corporate actions, companies and prices are the exchanges' real data; the holdings are a sample until you upload
+your own.*

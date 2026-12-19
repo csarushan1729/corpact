@@ -98,7 +98,7 @@ def run(n: int = 100_000) -> list[dict]:
                        (isin, f"S{k}", f"Stock {k}", "1000000"))
         e.conn.execute("INSERT INTO prices VALUES(?,?,?)", (isin, "2026-12-22", "500"))
         e.conn.executemany("INSERT INTO positions VALUES(?,?,?,?)",
-                           ((f"ALPHA_FUND" if j == 0 else f"A{j:07d}", isin, "100", "40000") for j in range(1000)))
+                           (("ALPHA_FUND" if j == 0 else f"A{j:07d}", isin, "100", "40000") for j in range(1000)))
     e.conn.execute("COMMIT")
     e.set_clock(date(2026, 12, 23))
     lat = []

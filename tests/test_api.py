@@ -25,7 +25,7 @@ def test_api_walkthrough(tmp_path):
     assert pushed["outcome"] == "new" and pushed["event"]["status"] == "AWAITING_APPROVAL"   # delistings need sign-off
     eid = pushed["event"]["event_id"]
     ev = c.get(f"/api/events/{eid}").json()["event"]
-    assert any("Delisting" in r for r in ev["approval_reasons"])
+    assert any("a delisting" in r for r in ev["approval_reasons"])
     assert c.post(f"/api/events/{eid}/approve", json={"note": "confirmed with exchange"}).json()["status"] == "COMPLETED"
     rv = c.post("/api/events/CA-20261223-MRF-SPLIT/reverse", json={"reason": "test"})
     assert rv.status_code == 200

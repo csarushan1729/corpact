@@ -25,13 +25,14 @@ from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .app import build, build_live, next_business_day, step
 from .describe import SOURCE_NAMES, Describer
 from .models import CAType, Function, Notice, Tier
-from .seed import seed
+from .book import TEMPLATE, parse_book
+from .seed import START_CLOCK, seed
 
 STATIC = Path(__file__).parent / "static"
 
@@ -60,6 +61,11 @@ class WebhookIn(BaseModel):
 
 class NoteIn(BaseModel):
     note: str = ""
+
+
+class BookIn(BaseModel):
+    csv: str = Field(..., max_length=2_000_000)
+    label: str = Field("your holdings", max_length=80)
 
 
 class ResolveIn(BaseModel):
@@ -112,6 +118,8 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
             r["headline"] = engine.describe(ev)[1]
             r["approval_reasons"] = engine.approval_reasons(ev) if r["status"] in ("AWAITING_APPROVAL", "CONFIRMED", "ON_HOLD") else []
             r["approved"] = (ev.resolution or {}).get("approved")
+            div = ev.ca_type == "CASH_DIVIDEND"
+            r["expected_pay_date"], r["pay_estimated"] = (ev.expected_pay_date, ev.pay_estimated) if div else (ev.pay_date, False)
         except Exception:                                  # noqa: BLE001
             r["headline"] = r["ca_type"]
         r["sources"] = [x["source"] for x in repo.rows("SELECT DISTINCT source FROM notices WHERE event_id=?",
@@ -132,6 +140,7 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
                 "inbox": {r["status"]: r["n"] for r in repo.rows("SELECT status, count(*) n FROM events WHERE status IN "
                           "('AWAITING_APPROVAL','EXCEPTION') GROUP BY status")},
                 "counts": {r["status"]: r["n"] for r in repo.rows("SELECT status, count(*) n FROM events GROUP BY status")},
+                "book_opened": repo.get_kv("book_opened"), "book": json.loads(repo.get_kv("book") or "null"),
                 "journal_rows": repo.one("SELECT count(*) n FROM journal")["n"],
                 "notices": repo.one("SELECT count(*) n FROM notices")["n"]}
 
@@ -299,6 +308,55 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
             engine.repo.set_kv("policy", json.dumps(pol)) if pol else engine.set_policy({})
         return state()
 
+    # ---------------------------------------------------------------- your own holdings
+    def book_date() -> str:
+        """The date the book is held from. Live: the start of the watch window, so actions that went
+        ex in the window really were owed to it. Sample week: its first day."""
+        return repo.get_kv("book_opened") or START_CLOCK.isoformat()
+
+    def unknown_hint() -> str:
+        if mode != "demo":
+            return ""
+        syms = [r["symbol"] for r in repo.rows("SELECT symbol FROM securities WHERE kind='EQUITY' ORDER BY symbol")]
+        return "The sample week only has " + ", ".join(syms) + "; live mode knows every NSE-listed company."
+
+    @app.get("/api/book")
+    def book_info():
+        cur = json.loads(repo.get_kv("book") or "null")
+        return {"current": cur or {"label": "the sample book", "as_of": book_date()}, "as_of": book_date(),
+                "accounts": [r["account_id"] for r in repo.rows("SELECT account_id FROM accounts ORDER BY account_id")]}
+
+    @app.get("/api/book/template", response_class=PlainTextResponse)
+    def book_template():
+        return PlainTextResponse(TEMPLATE, headers={"Content-Disposition": 'attachment; filename="holdings_template.csv"'})
+
+    @app.post("/api/book/sample", dependencies=write)
+    def book_sample():
+        """Live: go back to the sample book (three accounts holding every stock with an action)."""
+        if mode != "live" or runner is None:
+            raise HTTPException(409, "in the sample week, use Reset demo to get the sample book back")
+        from .live import today_ist
+        b = parse_book(runner.sample_csv(today_ist()), repo)
+        if b.errors:
+            raise HTTPException(500, {"errors": b.errors[:20]})
+        return engine.load_book(b, book_date(), label="the sample book")
+
+    @app.post("/api/book/check")
+    def book_check(body: BookIn):
+        """Validate without changing anything."""
+        b = parse_book(body.csv, repo, unknown_hint())
+        return {"ok": not b.errors, "errors": b.errors[:200], "error_count": len(b.errors),
+                "holdings": len(b.holdings), "accounts": b.accounts}
+
+    @app.post("/api/book", dependencies=write)
+    def book_load(body: BookIn):
+        """Replace the book with the uploaded holdings and recalculate every corporate action.
+        All-or-nothing: any invalid row and nothing changes (422 with every problem listed)."""
+        b = parse_book(body.csv, repo, unknown_hint())
+        if b.errors:
+            raise HTTPException(422, {"errors": b.errors[:200], "error_count": len(b.errors)})
+        return engine.load_book(b, book_date(), label=body.label.strip() or "your holdings")
+
     # ---------------------------------------------------------------- live sources
     @app.get("/api/sources/health")
     def sources_health():
@@ -421,7 +479,7 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
         right action (undo an applied event, re-apply a held one, resolve an exception)."""
         rows = repo.rows("""SELECT n.*, e.status AS event_status, e.phases_done AS event_phases
                             FROM notifications n LEFT JOIN events e USING(event_id)
-                            ORDER BY n.id DESC LIMIT ?""", limit)
+                            WHERE n.id > ? ORDER BY n.id DESC LIMIT ?""", int(repo.get_kv("feed_from") or 0), limit)
         for r in rows:
             r["details"] = json.loads(r["details"])
             r["event_applied"] = bool(r.pop("event_phases") not in (None, "[]"))

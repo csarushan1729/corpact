@@ -14,7 +14,7 @@ from datetime import date
 from .money import D, pretty_money, pretty_qty
 
 SOURCE_NAMES = {
-    "NSE": "NSE exchange file", "NSE_API": "NSE live API", "CUSTODIAN_MT564": "Custodian (SWIFT MT564)",
+    "NSE": "NSE exchange file", "NSE_API": "NSE live API", "BSE_API": "BSE live API", "CUSTODIAN_MT564": "Custodian (SWIFT MT564)",
     "VENDOR_A": "Data vendor A", "VENDOR_B": "Data vendor B", "OPS": "Operations team", "API_PUSH": "API push",
 }
 FIELD = {("positions", "quantity"): "Shares", ("positions", "cost_basis"): "Cost basis",
@@ -66,6 +66,13 @@ class Describer:
             self._sym[isin] = (self.repo.security(isin) or {}).get("symbol", isin)
         return self._sym[isin]
 
+    def event_isin(self, event_id: str) -> str:
+        k = "ev:" + event_id
+        if k not in self._sym:
+            r = self.repo.one("SELECT isin FROM events WHERE event_id=?", event_id)
+            self._sym[k] = r["isin"] if r else ""
+        return self._sym[k]
+
     def order(self, oid: str) -> dict:
         if oid not in self._ord:
             self._ord[oid] = self.repo.one("SELECT * FROM orders WHERE order_id=?", oid) or {}
@@ -103,7 +110,8 @@ class Describer:
                 base.update(field="Security", before="—", after="created",
                             note=f"{(row or {}).get('name', '')} ({key['isin']})")
         elif tbl == "entitlements":
-            base.update(account=key["account_id"], item=self.sym((row or {}).get("isin", "")) if row else "")
+            isin = (row or {}).get("isin") or self.event_isin(key.get("event_id", ""))
+            base.update(account=key["account_id"], item=self.sym(isin) if isin else "")
             if op == "INSERT":
                 r = row or {}
                 base.update(field="Net receivable", before="—", after=_fmt(tbl, "net", r.get("net")),

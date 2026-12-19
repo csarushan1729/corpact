@@ -44,6 +44,19 @@ DEFAULT_POLICY = {
     "late_days": 1,                     # ex-date passed more than N days ago: prices already moved
     "max_auto_value": 5_000_000,        # holdings affected worth more than ₹ this need sign-off
 }
+STRUCTURAL_WORDS = {"MERGER": "a merger", "SPIN_OFF": "a demerger", "RIGHTS_ISSUE": "a rights issue",
+                    "REVERSE_SPLIT": "a share consolidation", "DELISTING": "a delisting",
+                    "STOCK_DIVIDEND": "a stock dividend", "BONUS_ISSUE": "a bonus issue", "STOCK_SPLIT": "a stock split",
+                    "CASH_DIVIDEND": "a cash dividend", "SYMBOL_CHANGE": "a ticker change"}
+
+
+def _inr_big(v: float) -> str:
+    """Indian style: ₹53.8 lakh, ₹19.59 crore."""
+    if v >= 1e7:
+        return f"₹{v / 1e7:,.2f} crore"
+    return f"₹{v / 1e5:,.1f} lakh".replace(".0 lakh", " lakh")
+
+
 FRIENDLY = {"positions": "position", "orders": "open order", "price_factors": "price-history adjustment",
             "cash": "cash balance", "securities": "security-master record", "entitlements": "entitlement",
             "symbol_history": "symbology record"}
@@ -131,6 +144,8 @@ class Engine:
             parts.append(f"record date {self._d(ev.record_date)}")
         if ev.pay_date and ev.pay_date != ev.ex_date:
             parts.append(f"payment {self._d(ev.pay_date)}")
+        elif ev.ca_type == "CASH_DIVIDEND" and ev.pay_estimated:
+            parts.append(f"payment date not published (expected by {self._d(ev.expected_pay_date)})")
         return ", ".join(parts)
 
     def _sources(self, ev: Event) -> list[str]:
@@ -220,6 +235,10 @@ class Engine:
 
     def _on_transition(self, tr: Transition, n: Notice | None) -> None:
         ev = self.event(tr.event_id)
+        if not tr.was_applied and tr.new_status != Status.CANCELLED and self._outside_universe(ev):
+            if not ev.phases_done:
+                self._mark_not_held(ev)       # nobody here holds it: no message, no decision to ask for
+            return
         src = n.source if n else "ops"
         diff = [f"{k}: {tr.old_golden.get(k)} → {tr.new_golden.get(k)}" for k in tr.amended_fields]
         if tr.was_applied and (tr.new_status == Status.CANCELLED or (tr.terms_changed and tr.new_status == Status.CONFIRMED)):
@@ -391,6 +410,10 @@ class Engine:
         as_of = (as_of or self.today()).isoformat()
         results = []
         with self.lock:
+            for r in self.repo.rows("SELECT event_id FROM events WHERE status IN (?,?) AND phases_done='[]'",
+                                    Status.PENDING_CONFIRMATION, Status.EXCEPTION):
+                if (only is None or r["event_id"] == only) and self._outside_universe(self.event(r["event_id"])):
+                    self._mark_not_held(self.event(r["event_id"]))      # unconfirmed or disputed, but nobody holds it
             rows = self.repo.rows("SELECT event_id FROM events WHERE status IN (?,?) ORDER BY ex_date, event_id",
                                   Status.CONFIRMED, Status.PARTIALLY_APPLIED)
             for r in rows:
@@ -446,7 +469,7 @@ class Engine:
         as_of = as_of or self.today().isoformat()
         out = []
         if ev.ca_type in pol.get("structural", []):
-            out.append(f"{LABELS[ev.type]}s change what holders own, so a person signs them off")
+            out.append(f"it is {STRUCTURAL_WORDS.get(ev.ca_type, 'a structural action')}, which changes what holders own")
         if ev.type == CAType.CASH_DIVIDEND:
             if pol.get("special_dividends") and str(ev.terms.get("special", "")).lower() in ("1", "true"):
                 out.append("it is a special dividend")
@@ -461,7 +484,7 @@ class Engine:
                 out.append(f"its ex-date was {late} days ago, so prices have already moved")
         val = self.exposure(ev)
         if val > pol.get("max_auto_value", float("inf")):
-            out.append(f"it affects holdings worth ₹{val / 1e5:,.1f} lakh (limit ₹{pol['max_auto_value'] / 1e5:,.0f} lakh)")
+            out.append(f"it affects holdings worth {_inr_big(val)} (limit {_inr_big(pol['max_auto_value'])})")
         return out
 
     def _approved(self, ev: Event) -> bool:
@@ -529,24 +552,105 @@ class Engine:
             return Status.ON_HOLD
 
     def _outside_universe(self, ev: Event) -> bool:
-        """An exchange feed covers every listed security. If this one isn't in our security
-        master, nothing here can reference it (no holdings, orders or prices): nothing to do."""
-        if self.repo.security(ev.isin):
-            return False
+        """An exchange feed covers every listed company; a book holds a few. If nobody here holds
+        the security or has an open order in it, there is nothing to change: it is recorded under
+        "Not in our books" instead of filling the desk. (Loading a new book re-checks every action.)"""
         held = self.repo.one("SELECT (SELECT count(*) FROM positions WHERE isin=?) + "
                              "(SELECT count(*) FROM orders WHERE isin=? AND status='OPEN') n", ev.isin, ev.isin)["n"]
         return held == 0
 
     def _mark_not_held(self, ev: Event) -> None:
+        """Silent on purpose: the exchanges list hundreds of actions a window, and a message for each
+        one nobody holds would bury the ones that matter. They are listed under "Not in our books"."""
         self.conn.execute("UPDATE events SET status=?, updated_at=? WHERE event_id=?",
                           (Status.NOT_HELD, now_iso(), ev.event_id))
-        name, sym = self.display(ev)
-        self.notifier.send(Notification(
-            kind="NOT_HELD", severity="info", event_id=ev.event_id, title=self._title(ev, "not in our books"),
-            summary=f"Nothing to do for {name}'s {self.describe(ev)[1]}: it isn't in our security master and nobody "
-                    f"here holds it or has an order in it. Recorded for reference only.",
-            happened=[f"{LABELS[ev.type]} for {name} ({ev.isin}), {self._dates(ev)}."],
-            impact=["No holdings, orders, prices or cash to update."]))
+
+    # ------------------------------------------------------------------ loading someone's own book
+    def load_book(self, book, book_date: str, as_of: date | None = None, label: str = "your holdings") -> dict:
+        """Replace the book with `book` (corpact.book.Book, already validated) as of `book_date`, then
+        recalculate every corporate action against it.
+
+        1. Everything applied to the previous book is undone, newest change first, from the journal,
+           so securities, prices and cash are back to their state before any action.
+        2. Accounts, holdings, open orders, cash and entitlements are replaced by the new book.
+        3. Every action is reconciled again. Decisions about which source to trust are kept (they are
+           about the data); approvals and holds are cleared (they were given for a different book).
+        4. Everything due by today is applied to the new book; the approval rules run as usual."""
+        if book.errors:
+            raise ValueError("book has errors")
+        with self.lock:
+            last_id = self.repo.one("SELECT COALESCE(max(id), 0) n FROM notifications")["n"]
+            rows = self.repo.rows("SELECT * FROM journal WHERE reversed_by IS NULL ORDER BY id DESC")
+            undone = {r["event_id"] for r in rows}
+            disputes: list = []
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                reverse_changes(self.conn, rows)
+                for t in ("journal_bulk", "journal", "phase_runs", "entitlements", "positions", "orders", "cash",
+                          "accounts"):
+                    self.conn.execute(f"DELETE FROM {t}")
+                for a in book.accounts:
+                    rate = book.tds.get(a, D(0))
+                    self.conn.execute("INSERT INTO accounts(account_id, name, tax_rate) VALUES(?,?,?)",
+                                      (a, a, str(rate.normalize()) if rate else "0"))
+                    self.conn.execute("INSERT INTO cash(account_id, currency, balance) VALUES(?, 'INR', '0')", (a,))
+                priced = 0
+                nxt = (date.fromisoformat(book_date).toordinal() + 1)
+                for h in book.holdings:
+                    cost = h.avg_cost
+                    if cost is None:
+                        pc = self.repo.prev_close(h.isin, date.fromordinal(nxt).isoformat()) or \
+                            self.repo.prev_close(h.isin, "9999-12-31")
+                        cost = pc[1] if pc else D(0)
+                        priced += 1
+                    self.conn.execute("INSERT INTO positions(account_id, isin, quantity, cost_basis) VALUES(?,?,?,?)",
+                                      (h.account, h.isin, str(h.quantity), str((cost * h.quantity).quantize(D("0.01")))))
+                for e in self.repo.rows("SELECT event_id, resolution FROM events WHERE status != ?", Status.CANCELLED):
+                    res = json.loads(e["resolution"]) if e["resolution"] else {}
+                    keep = {k: v for k, v in res.items() if k in ("source", "terms", "note", "at")
+                            and not res.get("hold")} if res.get("source") or res.get("terms") else {}
+                    self.conn.execute("UPDATE events SET phases_done='[]', resolution=?, status=?, updated_at=? "
+                                      "WHERE event_id=?", (json.dumps(keep) if keep else None,
+                                                           Status.PENDING_CONFIRMATION, now_iso(), e["event_id"]))
+                    tr = recompute(self.conn, e["event_id"])
+                    if tr.new_status == Status.EXCEPTION:
+                        disputes.append(tr)
+                self.repo.set_kv("book", json.dumps({"label": label, "loaded_at": now_iso(), "as_of": book_date,
+                                                     "accounts": len(book.accounts), "holdings": len(book.holdings)}))
+                self.repo.set_kv("feed_from", str(last_id))
+                self.conn.execute("COMMIT")
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+            for k in [r["k"] for r in self.repo.rows("SELECT k FROM kv WHERE k LIKE 'alert:%' OR k LIKE 'approval:%'")]:
+                self.conn.execute("DELETE FROM kv WHERE k=?", (k,))
+            for tr in disputes:                       # the new feed needs the "sources disagree, decide" messages
+                if not self._outside_universe(self.event(tr.event_id)):
+                    self._on_transition(tr, None)
+            results = self.run(as_of)
+            st = {r["status"]: r["n"] for r in self.repo.rows("SELECT status, count(*) n FROM events GROUP BY status")}
+            mine = sum(n for s, n in st.items() if s not in (Status.NOT_HELD, Status.CANCELLED))
+            done = sum(n for s, n in st.items() if s in (Status.COMPLETED, Status.PARTIALLY_APPLIED))
+            parts = [f"{n} {w}" for n, w in ((done, "applied"),
+                                             (st.get(Status.AWAITING_APPROVAL, 0), "waiting for your approval"),
+                                             (st.get(Status.EXCEPTION, 0), "waiting for your decision"),
+                                             (st.get(Status.PENDING_CONFIRMATION, 0), "waiting for confirmation"),
+                                             (st.get(Status.CONFIRMED, 0), "scheduled")) if n]
+            plural = lambda n, w: f"{n} {w}{'' if n == 1 else 's'}"  # noqa: E731
+            summary = (f"Loaded {label}: {plural(len(book.holdings), 'holding')} in "
+                       f"{plural(len(book.accounts), 'account')}, held from {self._d(book_date)}. "
+                       + (f"{plural(mine, 'corporate action')} affect{'s' if mine == 1 else ''} it: {', '.join(parts)}."
+                          if mine else "No corporate action in the window affects it.")
+                       + (f" {st[Status.NOT_HELD]} other{'s' if st[Status.NOT_HELD] != 1 else ''} don't concern it."
+                          if st.get(Status.NOT_HELD) else ""))
+            self.notifier.send(Notification(
+                kind="BOOK", severity="info", event_id=None, title="Holdings loaded", summary=summary,
+                happened=[f"{label} replaced the previous book ({len(undone)} corporate action"
+                          f"{'s' if len(undone) != 1 else ''} undone on the old book first)."],
+                impact=[f"{priced} holding{'s' if priced != 1 else ''} had no average cost: valued at the closing price "
+                        f"on {self._d(book_date)}." if priced else "Average cost taken from the file."]))
+            return {"summary": summary, "statuses": st, "applied": sum(r.ok for r in results),
+                    "holdings": len(book.holdings), "accounts": len(book.accounts), "priced_from_close": priced}
 
     def retry(self, event_id: str) -> str:
         """Re-reconcile and try again after a failure (e.g. a missing price was loaded)."""

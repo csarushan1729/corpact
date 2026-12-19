@@ -1,16 +1,20 @@
-"""Live mode: real NSE data, real clock.
+"""Live mode: real NSE and BSE data, real clock.
 
     bootstrap()   1. security master    <- NSE EQUITY_L.csv        (real ISINs, symbols, face values)
-                  2. closing prices     <- NSE bhavcopy, ~20 sessions (reference prices for factors)
-                  3. demo book          <- holdings in the stocks that really have corporate actions
-                                           announced in the window (so real events hit real positions)
-                  4. first poll
-    poll()        corporate actions API -> golden record -> apply whatever is due today (IST)
+                  2. BSE scrip list     <- BSE ListofScripData     (BSE scrip code -> ISIN)
+                  3. closing prices     <- NSE bhavcopy, ~20 sessions (reference prices for factors)
+                  4. sample book        <- holdings in the stocks that really have corporate actions
+                                           announced in the window, opened at the window's start
+                  5. first poll
+    poll()        NSE + BSE corporate actions -> golden record (the two exchanges cross-checked)
+                  -> approval policy -> apply whatever is due today (IST)
     start()       background thread: poll every N minutes; refresh prices once after 18:30 IST
 
 Holdings are the only synthetic part in live mode (nobody's real book is public).
-Pay dates are not in NSE's feed, so cash is credited at the ex-date phase unless another
-source (custodian MT564) supplies a pay date.
+NSE publishes no payment date; BSE's "actual payment date" fills it when present, otherwise
+the dividend is expected by record date + 30 days (Companies Act 2013) and shown as an estimate.
+If BSE is unreachable (it blocks some servers), NSE alone keeps working and the desk shows
+BSE as down.
 """
 from __future__ import annotations
 
@@ -21,7 +25,9 @@ from datetime import date, datetime, timedelta, timezone
 
 from .db import Repo
 from .http import HttpClient, SourceUnavailable
+from .handlers.base import to_tick
 from .money import D, fmt, money
+from .sources.bse_live import BseCorporateActionsApi, sync_bse_scrips
 from .sources.nse_live import NseCorporateActionsApi, sync_prices, sync_security_master
 
 log = logging.getLogger("corpact.live")
@@ -44,7 +50,8 @@ class LiveRunner:
         self.engine = engine
         self.client = client or HttpClient()
         self.source = NseCorporateActionsApi(self.client)
-        engine.sources = [self.source]
+        self.bse = BseCorporateActionsApi(self.client, engine.conn)
+        engine.sources = [self.source, self.bse]
         self.interval, self.max_book = interval_s, max_book
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
@@ -61,6 +68,7 @@ class LiveRunner:
         with self.engine.lock:
             self.engine.set_clock(as_of)
             for step, fn in (("security_master", lambda: sync_security_master(self.client, self.engine.conn)),
+                             ("bse_scrips", lambda: sync_bse_scrips(self.client, self.engine.conn)),
                              ("prices", lambda: sync_prices(self.client, self.engine.conn, as_of))):
                 t0 = time.perf_counter()
                 try:
@@ -72,18 +80,46 @@ class LiveRunner:
             except SourceUnavailable as exc:
                 report["book"] = {"error": str(exc)}
             report["poll"] = self.poll(as_of)
-        self.status = {"bootstrapped": True, **report}
+        self.status = {**self.status, "bootstrapped": True, **report, "last_poll": report["poll"]}
         return report
 
-    def build_demo_book(self, as_of: date) -> dict:
-        """Hold every stock that has an action in the window (and a price), so the live
-        feed visibly changes positions. Quantities are odd on purpose (fractions)."""
+    def sample_csv(self, as_of: date) -> str:
+        """The sample book as a holdings file (to switch back to it after loading your own)."""
+        isins = self.sample_isins(as_of)
+        lines = ["account,symbol,quantity,avg_cost,tds_rate"]
+        for isin in isins[: self.max_book]:
+            sym = (self.repo.security(isin) or {}).get("symbol")
+            if not sym:
+                continue
+            for acct, _, tax, q in DEMO_ACCOUNTS:
+                lines.append(f"{acct},{isin},{q},,{D(tax) * 100:.0f}")
+        return "\n".join(lines) + "\n"
+
+    def sample_isins(self, as_of: date) -> list[str]:
         rows = self.source.fetch_raw(as_of)
         isins = []
         for r in rows:
             isin = r.get("isin") or self.repo.isin_for_symbol(r.get("symbol", ""))
             if isin and isin not in isins and self.repo.security(isin):
                 isins.append(isin)
+        try:                                     # stocks only BSE has announced so far count too
+            for r in self.bse.fetch_raw(as_of):
+                sc = self.bse.scrip(str(r.get("scrip_code") or "").strip())
+                if sc and sc["isin"] not in isins and self.repo.security(sc["isin"]):
+                    isins.append(sc["isin"])
+        except SourceUnavailable:
+            pass
+        return isins
+
+    def build_demo_book(self, as_of: date) -> dict:
+        """Hold every stock that has an action in the window (and a price), so the live
+        feed visibly changes positions. Quantities are odd on purpose (fractions).
+
+        The book is opened at the START of the window (as_of - lookback), bought at that
+        day's close. That makes catching up correct: a dividend whose ex-date was a week
+        ago really was owed to these holdings, and a bonus really did happen to them."""
+        opened = as_of - timedelta(days=self.source.lookback)
+        isins = self.sample_isins(as_of)
         conn = self.engine.conn
         conn.execute("BEGIN")
         n = 0
@@ -92,7 +128,8 @@ class LiveRunner:
                 conn.execute("INSERT OR IGNORE INTO accounts VALUES(?,?,?)", (acct, name, tax))
                 conn.execute("INSERT OR IGNORE INTO cash VALUES(?, 'INR', '2500000')", (acct,))
             for isin in isins[: self.max_book]:
-                last = self.repo.prev_close(isin, (as_of + timedelta(days=1)).isoformat())
+                last = self.repo.prev_close(isin, (opened + timedelta(days=1)).isoformat()) or \
+                    self.repo.prev_close(isin, (as_of + timedelta(days=1)).isoformat())
                 if not last:
                     continue
                 for acct, _, _, q in DEMO_ACCOUNTS:
@@ -100,13 +137,15 @@ class LiveRunner:
                     conn.execute("INSERT OR IGNORE INTO positions VALUES(?,?,?,?)", (acct, isin, str(q), fmt(cost)))
                 conn.execute("INSERT OR IGNORE INTO orders VALUES(?,?,?,?,?,?,?)",
                              (f"LV-{isin[-7:]}", "ALPHA_FUND", isin, "BUY", "100",
-                              fmt(money(last[1] * D("0.95"))), "OPEN"))
+                              fmt(to_tick(last[1] * D("0.95"), D((self.repo.security(isin) or {}).get("tick_size")
+                                                                 or "0.05"))), "OPEN"))
                 n += 1
+            conn.execute("INSERT OR REPLACE INTO kv VALUES('book_opened', ?)", (opened.isoformat(),))
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
             raise
-        return {"announcements_in_window": len(rows), "stocks_in_book": n}
+        return {"stocks_with_actions": len(isins), "stocks_in_book": n, "book_opened": opened.isoformat()}
 
     def poll(self, as_of: date | None = None) -> dict:
         as_of = as_of or today_ist()
@@ -118,7 +157,7 @@ class LiveRunner:
             out = {"at": datetime.now(IST).isoformat(timespec="seconds"), "ingest": stats,
                    "phases_applied": sum(r.ok for r in res), "failed": sum(not r.ok for r in res),
                    "ms": round((time.perf_counter() - t0) * 1e3, 1),
-                   "nse_rows": self.source.last_count}
+                   "nse_rows": self.source.last_count, "bse_rows": self.bse.last_count}
         self.status["last_poll"] = out
         return out
 

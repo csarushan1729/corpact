@@ -1,3 +1,4 @@
+import pytest
 from datetime import date
 from decimal import Decimal as Dec
 
@@ -64,16 +65,36 @@ def test_cash_dividend_ex_then_pay_with_tds(eng):
     eng.run()
     ents = {e["account_id"]: e for e in eng.repo.rows("SELECT * FROM entitlements")}
     assert Dec(ents["ALPHA_FUND"]["gross"]) == 55000 and Dec(ents["ALPHA_FUND"]["tax"]) == 0
-    assert tuple(Dec(ents["CLIENT_RAO"][k]) for k in ("gross", "tax", "net")) == (3300, 330, 2970)
+    # ₹3,300 is under the ₹10,000 yearly threshold (Income-tax Act s.194), so no TDS yet
+    assert tuple(Dec(ents["CLIENT_RAO"][k]) for k in ("gross", "tax", "net")) == (3300, 0, 3300)
     assert Dec(order(eng, "ORD-1003")["limit_price"]) == Dec("1558")     # BUY limit lowered by dividend
     cash = lambda a: Dec(eng.repo.one("SELECT balance FROM cash WHERE account_id=?", a)["balance"])  # noqa: E731
     before = cash("CLIENT_RAO")
     assert eng.event(eng.repo.one("SELECT event_id FROM events")["event_id"]).status == "PARTIALLY_APPLIED"
     eng.set_clock(date(2026, 12, 29))
     eng.run()
-    assert cash("CLIENT_RAO") - before == Dec("2970")
+    assert cash("CLIENT_RAO") - before == Dec("3300")
     assert {e["status"] for e in eng.repo.rows("SELECT status FROM entitlements")} == {"PAID"}
     assert eng.repo.one("SELECT status FROM events")["status"] == "COMPLETED"
+
+
+@pytest.mark.parametrize("fast", [True, False])
+def test_tds_starts_once_the_years_dividends_cross_10000(eng, monkeypatch, fast):
+    """CLIENT_RAO (10% TDS) holds 150 INFY. ₹40/sh = ₹6,000: under ₹10,000, no TDS. A second ₹40 in the
+    same financial year takes the year's total to ₹12,000, so TDS is deducted on that payment. A dividend
+    in the next financial year starts the count again."""
+    from corpact.handlers import base as hbase
+    monkeypatch.setattr(hbase, "FAST_PATH", fast)
+    ents = lambda ref: eng.repo.one(  # noqa: E731
+        "SELECT gross, tax FROM entitlements e JOIN events v USING(event_id) WHERE e.account_id='CLIENT_RAO' "
+        "AND v.ex_date=?", ref)
+    for ref, ex in (("a", "2026-12-22"), ("b", "2027-02-15"), ("c", "2027-04-15")):
+        eng.submit(notice("CUSTODIAN_MT564", 1, ref, "CASH_DIVIDEND", INFY, ex, {"amount": "40", "currency": "INR"}, pay=ex))
+        eng.set_clock(date.fromisoformat(ex))
+        eng.run()
+    assert (Dec(ents("2026-12-22")["gross"]), Dec(ents("2026-12-22")["tax"])) == (6000, 0)
+    assert (Dec(ents("2027-02-15")["gross"]), Dec(ents("2027-02-15")["tax"])) == (6000, 600)
+    assert Dec(ents("2027-04-15")["tax"]) == 0                          # new financial year
 
 
 def test_rights_issue_terp_and_entitlement(eng):

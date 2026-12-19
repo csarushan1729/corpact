@@ -205,8 +205,8 @@ class HttpClient:
         br.failure()
         raise SourceUnavailable(f"{host}: {st.last_error}") from last_exc
 
-    def get_json(self, url: str, params: dict | None = None):
-        r = self.get(url, params)
+    def get_json(self, url: str, params: dict | None = None, headers: dict | None = None):
+        r = self.get(url, params, headers=headers)
         try:
             return r.json()
         except ValueError as exc:
