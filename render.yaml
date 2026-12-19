@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: corpact
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn corpact.asgi:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/state
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: CORPACT_DB
+        value: /tmp/corpact.db

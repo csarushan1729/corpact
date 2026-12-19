@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>corpact — Corporate Actions Control</title>
+<style>
+:root{
+  --bg:#0d1117; --panel:#131a23; --panel2:#18212c; --line:#243041; --text:#dce3ea; --muted:#8696a7;
+  --accent:#4fb3ff; --ok:#3fcf8e; --warn:#f2b84b; --bad:#ff6b6b; --violet:#b48cff;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box} html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:14px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif}
+header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line);background:#0f151d;position:sticky;top:0;z-index:5}
+.brand{font-weight:700;letter-spacing:.2px;font-size:16px}.brand span{color:var(--accent)}
+.sub{color:var(--muted);font-size:12px}
+.clock{font-family:var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.spacer{flex:1}
+button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer;font:inherit;font-size:13px}
+button:hover{border-color:var(--accent)} button.primary{background:#1d4f7a;border-color:#2c6ea6} button.danger:hover{border-color:var(--bad)}
+button:disabled{opacity:.5;cursor:wait}
+main{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(360px,1fr);gap:16px;padding:16px 22px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.panel h2{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.counts{display:flex;gap:6px;flex-wrap:wrap}
+table{width:100%;border-collapse:collapse}
+th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.6px;background:var(--panel2)}
+td.num,th.num{text-align:right;font-family:var(--mono)}
+td.nw{white-space:nowrap}
+.win{background:#10301f !important;color:#9ff0c4}
+tr.click{cursor:pointer} tr.click:hover td{background:#16202b}
+.mono{font-family:var(--mono);font-size:12.5px}
+.chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.3px;border:1px solid transparent;white-space:nowrap}
+.s-CONFIRMED{background:#12324a;color:#8fd0ff;border-color:#1f4f73}
+.s-PENDING_CONFIRMATION{background:#2c2614;color:var(--warn);border-color:#5a4718}
+.s-PARTIALLY_APPLIED{background:#1e2440;color:#a8b5ff;border-color:#34407a}
+.s-COMPLETED{background:#10301f;color:var(--ok);border-color:#1d5a39}
+.s-EXCEPTION{background:#3a1717;color:var(--bad);border-color:#6d2727}
+.s-CANCELLED{background:#262a30;color:#a0a8b2;border-color:#3a414b}
+.src{display:inline-block;font-size:10.5px;font-family:var(--mono);padding:1px 6px;border-radius:4px;margin:1px 3px 1px 0;background:#1b2531;color:#9fb3c8;border:1px solid #2a384a}
+.src.t1{color:#cfe8ff;border-color:#2f5a80}
+.feed{max-height:calc(100vh - 150px);overflow:auto}
+.note{border-bottom:1px solid var(--line);padding:11px 14px}
+.note .t{font-weight:600;display:flex;gap:8px;align-items:baseline}
+.note .k{font-size:10.5px;font-weight:700;letter-spacing:.6px;padding:1px 6px;border-radius:4px}
+.k-APPLIED{background:#10301f;color:var(--ok)} .k-EXCEPTION{background:#3a1717;color:var(--bad)}
+.k-AMENDED,.k-REVERSED{background:#2c2614;color:var(--warn)} .k-ANNOUNCED{background:#12324a;color:#8fd0ff}
+.k-PENDING,.k-UNPARSED,.k-CANCELLED{background:#262a30;color:#c4ccd6}
+.note .meta{color:var(--muted);font-size:11.5px;margin-top:2px}
+.note pre{white-space:pre-wrap;margin:8px 0 0;font:12px/1.5 var(--mono);color:#c3cdd8;background:#0f151d;border:1px solid var(--line);border-radius:8px;padding:10px;display:none}
+.note.open pre{display:block}
+.tabs{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel2)}
+.tabs button{border:none;background:none;color:var(--muted)} .tabs button.on{color:var(--text);background:#223044}
+.wide{grid-column:1/-1}
+.scroll{max-height:440px;overflow:auto}
+.chartbox{padding:12px 14px}
+select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin:8px 0}
+.legend i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+/* drawer */
+.drawer{position:fixed;inset:0;background:rgba(3,6,10,.6);display:none;z-index:20}
+.drawer.open{display:block}
+.drawer .body{position:absolute;right:0;top:0;bottom:0;width:min(940px,96vw);background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:20px 24px}
+.drawer h3{margin:0 0 4px;font-size:18px}
+.drawer h4{margin:22px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:1px;color:var(--muted)}
+.grid2{display:grid;grid-template-columns:160px 1fr;gap:4px 14px;font-size:13px}
+.grid2 div:nth-child(odd){color:var(--muted)}
+.conflict{background:#3a1717 !important;color:#ffb3b3}
+.agree{color:var(--ok)}
+.flag{padding:8px 10px;border-radius:8px;margin:6px 0;font-size:12.5px}
+.flag.warning{background:#2c2614;color:#f5d48e}.flag.conflict{background:#3a1717;color:#ffb3b3}.flag.missing{background:#262a30}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.rev td{text-decoration:line-through;color:#6f7b88}
+.empty{padding:26px;color:var(--muted);text-align:center}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2a3a;border:1px solid var(--line);padding:9px 14px;border-radius:8px;display:none;z-index:30}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="brand">corp<span>act</span> · Corporate Actions Control</div>
+    <div class="sub">ingest → reconcile → apply → verify → notify · every change journaled &amp; reversible</div>
+  </div>
+  <div class="spacer"></div>
+  <div class="counts" id="counts"></div>
+  <div class="clock" id="clock">—</div>
+  <button id="bToday" class="primary" title="Ingest + process the current day">Process today</button>
+  <button id="bNext" class="primary" title="Advance to the next business day">Next business day ▸</button>
+  <button id="bReset" class="danger">Reset</button>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Corporate action events <span class="sub" style="text-transform:none;letter-spacing:0">click a row for golden record, source comparison and journal</span></h2>
+    <div class="scroll" style="max-height:none">
+      <table><thead><tr><th>Event</th><th>Security</th><th>Action</th><th>Dates</th><th>Sources</th><th>Status</th></tr></thead>
+      <tbody id="events"></tbody></table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Notifications <span class="sub" style="text-transform:none;letter-spacing:0">what happened · impact · what was fixed</span></h2>
+    <div class="feed" id="feed"></div>
+  </section>
+
+  <section class="panel wide">
+    <div class="tabs" id="tabs">
+      <button data-t="positions" class="on">Positions</button><button data-t="orders">Open orders</button>
+      <button data-t="cash">Cash &amp; entitlements</button><button data-t="prices">Price history (raw vs adjusted)</button>
+      <button data-t="securities">Security master</button>
+    </div>
+    <div id="tabbody"></div>
+  </section>
+</main>
+
+<div class="drawer" id="drawer"><div class="body" id="dbody"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const num = (x, d=0) => x == null ? "" : Number(x).toLocaleString("en-IN", {minimumFractionDigits:d, maximumFractionDigits:d});
+const inr = x => "₹" + num(x, 2);
+let TAB = "positions", PRICE_ISIN = null;
+const TIER1 = new Set(["NSE", "CUSTODIAN_MT564"]);
+
+async function api(path, opts={}) {
+  const r = await fetch(path, {headers:{"content-type":"application/json"}, ...opts});
+  if (!r.ok) { const t = await r.text(); toast("Error: " + t); throw new Error(t); }
+  return r.json();
+}
+function toast(m){ const t=$("#toast"); t.textContent=m; t.style.display="block"; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display="none",3500); }
+
+async function refresh() {
+  const [st, evs, notes] = await Promise.all([api("/api/state"), api("/api/events"), api("/api/notifications")]);
+  const d = new Date(st.clock + "T00:00:00");
+  $("#clock").textContent = "📅 " + d.toLocaleDateString("en-GB", {weekday:"short", day:"2-digit", month:"short", year:"numeric"});
+  $("#counts").innerHTML = Object.entries(st.counts).map(([k,v]) => `<span class="chip s-${k}">${k.replace("_"," ").toLowerCase()} ${v}</span>`).join("");
+  $("#events").innerHTML = evs.length ? evs.map(e => `
+    <tr class="click" onclick="openEvent('${e.event_id}')">
+      <td class="mono" style="font-size:11.5px">${esc(e.event_id)}<div class="sub">v${e.version}</div></td>
+      <td><b>${esc(e.symbol)}</b><div class="sub">${esc(e.isin)}</div></td>
+      <td>${esc(e.headline)}<div class="sub">${esc(e.ca_type.replace(/_/g," ").toLowerCase())}</div></td>
+      <td class="mono nw">ex ${esc(e.ex_date||"?")}${e.pay_date?`<div class="sub">pay ${esc(e.pay_date)}</div>`:""}</td>
+      <td>${e.sources.map(s=>`<span class="src ${TIER1.has(s)?"t1":""}">${esc(s)}</span>`).join("")}</td>
+      <td><span class="chip s-${e.status}">${esc(e.status.replace("_"," "))}</span>
+          ${e.phases_done.length?`<div class="sub">done: ${e.phases_done.join(", ")}</div>`:""}</td>
+    </tr>`).join("") : `<tr><td colspan="6" class="empty">No events yet. Press <b>Process today</b> to poll the sources.</td></tr>`;
+  $("#feed").innerHTML = notes.length ? notes.map(n => `
+    <div class="note" onclick="this.classList.toggle('open')">
+      <div class="t"><span class="k k-${n.kind}">${n.kind}</span><span>${esc(n.title)}</span></div>
+      <div class="meta">${esc(n.event_id||"")} · ${esc((n.details.happened||[])[0]||"")}</div>
+      <pre>${esc(n.body)}</pre>
+    </div>`).join("") : `<div class="empty">Notifications appear here as events are announced, applied, amended or flagged.</div>`;
+  await renderTab();
+}
+
+async function renderTab() {
+  const b = $("#tabbody");
+  if (TAB === "positions") {
+    const rows = await api("/api/positions");
+    b.innerHTML = `<div class="scroll"><table><thead><tr><th>Account</th><th>Security</th><th>Kind</th><th class="num">Quantity</th><th class="num">Cost basis</th><th class="num">Avg cost</th><th>Status</th></tr></thead><tbody>${
+      rows.map(r=>`<tr><td>${esc(r.account_id)}</td><td><b>${esc(r.symbol)}</b> <span class="sub">${esc(r.isin)}</span></td><td>${esc(r.kind)}</td>
+      <td class="num">${num(r.quantity)}</td><td class="num">${inr(r.cost_basis)}</td><td class="num">${Number(r.quantity)?num(r.cost_basis/r.quantity,2):""}</td>
+      <td>${r.sec_status==="ACTIVE"?"":`<span class="chip s-CANCELLED">${esc(r.sec_status)}</span>`}</td></tr>`).join("")}</tbody></table></div>`;
+  } else if (TAB === "orders") {
+    const rows = await api("/api/orders");
+    b.innerHTML = `<div class="scroll"><table><thead><tr><th>Order</th><th>Account</th><th>Security</th><th>Side</th><th class="num">Qty</th><th class="num">Limit</th><th>Status</th></tr></thead><tbody>${
+      rows.map(r=>`<tr><td class="mono">${esc(r.order_id)}</td><td>${esc(r.account_id)}</td><td>${esc(r.symbol)}</td><td>${esc(r.side)}</td>
+      <td class="num">${num(r.quantity)}</td><td class="num">${num(r.limit_price,2)}</td><td><span class="chip ${r.status==="OPEN"?"s-CONFIRMED":"s-CANCELLED"}">${esc(r.status)}</span></td></tr>`).join("")}</tbody></table></div>`;
+  } else if (TAB === "cash") {
+    const rows = await api("/api/cash");
+    b.innerHTML = `<table><thead><tr><th>Account</th><th>Currency</th><th class="num">Balance</th></tr></thead><tbody>${
+      rows.map(r=>`<tr><td>${esc(r.account_id)}</td><td>${esc(r.currency)}</td><td class="num">${inr(r.balance)}</td></tr>`).join("")}</tbody></table>
+      <p class="sub" style="padding:0 14px 12px">Dividend entitlements (receivables) appear on each event's detail page and settle into cash on pay-date.</p>`;
+  } else if (TAB === "securities") {
+    const rows = await api("/api/securities");
+    b.innerHTML = `<div class="scroll"><table><thead><tr><th>Symbol</th><th>ISIN</th><th>Name</th><th>Kind</th><th class="num">Face value</th><th class="num">Shares outstanding</th><th>Status</th></tr></thead><tbody>${
+      rows.map(r=>`<tr><td><b>${esc(r.symbol)}</b></td><td class="mono">${esc(r.isin)}</td><td>${esc(r.name)}</td><td>${esc(r.kind)}</td>
+      <td class="num">${esc(r.face_value||"")}</td><td class="num">${num(r.shares_outstanding)}</td><td><span class="chip ${r.status==="ACTIVE"?"s-COMPLETED":"s-CANCELLED"}">${esc(r.status)}</span></td></tr>`).join("")}</tbody></table></div>`;
+  } else if (TAB === "prices") {
+    const secs = (await api("/api/securities")).filter(s => s.kind === "EQUITY");
+    PRICE_ISIN = PRICE_ISIN || (secs.find(s=>s.symbol==="RELIANCE")||secs[0]).isin;
+    const p = await api("/api/prices/" + PRICE_ISIN);
+    b.innerHTML = `<div class="chartbox">
+      <select id="psel">${secs.map(s=>`<option value="${s.isin}" ${s.isin===PRICE_ISIN?"selected":""}>${esc(s.symbol)}</option>`).join("")}</select>
+      <div class="legend"><span><i style="background:#8696a7"></i>raw close (what the exchange printed)</span><span><i style="background:var(--accent)"></i>back-adjusted close</span><span><i style="background:var(--warn)"></i>ex-date</span></div>
+      ${chart(p)}
+      <div class="sub">${p.factors.length ? p.factors.map(f=>`ex ${f.ex_date}: factor ${Number(f.factor).toFixed(6)} (${f.event_id})`).join(" · ") : "No adjustments for this security yet."}</div>
+    </div>`;
+    $("#psel").onchange = e => { PRICE_ISIN = e.target.value; renderTab(); };
+  }
+}
+
+function chart(p) {
+  const s = p.series; if (s.length < 2) return `<div class="empty">Not enough data</div>`;
+  const W = 1100, H = 280, L = 64, R = 14, T = 12, B = 26;
+  const ys = s.flatMap(r => [Number(r.close), Number(r.adj_close)]);
+  let lo = Math.min(...ys), hi = Math.max(...ys); const pad = (hi-lo)*0.06 || 1; lo -= pad; hi += pad;
+  const x = i => L + i * (W-L-R) / (s.length-1), y = v => T + (hi - v) * (H-T-B) / (hi-lo);
+  const path = k => s.map((r,i)=>`${i?"L":"M"}${x(i).toFixed(1)},${y(Number(r[k])).toFixed(1)}`).join("");
+  let g = "";
+  for (let k=0;k<=4;k++){ const v = lo + (hi-lo)*k/4; g += `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#243041"/><text x="${L-8}" y="${y(v)+4}" fill="#8696a7" font-size="11" text-anchor="end">${num(v, v<100?2:0)}</text>`; }
+  const ex = p.factors.map(f => { const i = s.findIndex(r => r.date >= f.ex_date); return i < 0 ? "" :
+    `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${H-B}" stroke="#f2b84b" stroke-dasharray="4 4"/><text x="${x(i)+4}" y="${T+12}" fill="#f2b84b" font-size="11">ex ${f.ex_date}</text>`; }).join("");
+  const lab = [0, Math.floor(s.length/2), s.length-1].map(i=>`<text x="${x(i)}" y="${H-6}" fill="#8696a7" font-size="11" text-anchor="middle">${s[i].date}</text>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:300px">${g}${ex}
+    <path d="${path("close")}" fill="none" stroke="#8696a7" stroke-width="1.6"/>
+    <path d="${path("adj_close")}" fill="none" stroke="#4fb3ff" stroke-width="2"/>${lab}</svg>`;
+}
+
+async function openEvent(id) {
+  const d = await api("/api/events/" + encodeURIComponent(id)); const e = d.event;
+  const latest = {}; d.notices.forEach(n => latest[n.source] = n);
+  const srcs = Object.keys(latest);
+  const fields = [...new Set(["ex_date","record_date","pay_date", ...Object.keys(e.terms), ...srcs.flatMap(s => Object.keys(latest[s].terms))])];
+  const val = (n, f) => ["ex_date","record_date","pay_date"].includes(f) ? n[f] : n.terms[f];
+  const golden = f => ["ex_date","record_date","pay_date"].includes(f) ? e[f] : e.terms[f];
+  const cmp = fields.map(f => {
+    const vals = srcs.map(s => val(latest[s], f)); const present = vals.filter(v => v != null && v !== "");
+    const conflict = new Set(present.map(v => isNaN(v) ? String(v).toUpperCase() : Number(v))).size > 1;
+    const same = (a, b) => a != null && b != null && (isNaN(a) || isNaN(b) ? String(a).toUpperCase() === String(b).toUpperCase() : Number(a) === Number(b));
+    return `<tr><td class="mono">${f}</td><td class="mono"><b>${esc(golden(f) ?? "—")}</b></td>${vals.map(v =>
+      `<td class="mono ${conflict && v!=null ? (same(v, golden(f)) && e.status !== "EXCEPTION" ? "win" : "conflict") : ""}">${v==null||v===""?'<span class="sub">—</span>':esc(v)}</td>`).join("")}</tr>`;
+  }).join("");
+  const canResolve = e.status === "EXCEPTION" || e.status === "PENDING_CONFIRMATION";
+  $("#dbody").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:start">
+      <div><h3>${esc(e.symbol)} · ${esc(e.headline)}</h3><div class="sub mono">${esc(e.event_id)} · ${esc(e.name)} · ${esc(e.isin)}</div></div>
+      <div><span class="chip s-${e.status}">${esc(e.status)}</span> <button onclick="closeDrawer()">✕</button></div>
+    </div>
+    ${e.flags.map(f => `<div class="flag ${f.type}">${f.type==="conflict" ? `Conflict on <b>${esc(f.field)}</b>: ${Object.entries(f.values).map(([s,v])=>`${esc(s)}=${esc(v)}`).join(", ")}` :
+        f.type==="missing" ? `Missing: ${esc(f.fields.join(", "))}` : esc(f.text)}</div>`).join("")}
+    <div class="actions">
+      <button onclick="preview('${e.event_id}')">Preview next phase (dry run)</button>
+      ${e.phases_done.length ? `<button class="danger" onclick="reverseEv('${e.event_id}')">Reverse event</button>` : ""}
+      ${canResolve ? srcs.map(s => `<button onclick="resolveEv('${e.event_id}','${s}')">Trust ${esc(s)}</button>`).join("") : ""}
+    </div>
+    <div id="pv"></div>
+    <h4>Golden record vs. each source's latest view</h4>
+    <table><thead><tr><th>Field</th><th>Golden (v${e.version})</th>${srcs.map(s=>`<th>${esc(s)} <span class="sub">tier ${latest[s].tier} · ${esc(latest[s].function)}</span></th>`).join("")}</tr></thead><tbody>${cmp}</tbody></table>
+    <h4>Notices received (${d.notices.length})</h4>
+    <table><thead><tr><th>Received</th><th>Source</th><th>Function</th><th>Ref</th></tr></thead><tbody>${d.notices.map(n=>`<tr><td class="mono">${esc(n.received_at)}</td><td>${esc(n.source)}</td><td>${esc(n.function)}</td><td class="mono">${esc(n.source_ref)}</td></tr>`).join("")}</tbody></table>
+    <h4>Journal — every field this event changed (${d.journal.length})</h4>
+    ${d.journal.length ? `<div class="scroll"><table><thead><tr><th>#</th><th>Phase</th><th>Op</th><th>Table</th><th>Key</th><th>Field</th><th>Before</th><th>After</th><th>Reason</th></tr></thead><tbody>${
+      d.journal.map(j=>`<tr class="${j.reversed_by?"rev":""}" title="${j.reversed_by?"reversed by "+j.reversed_by:""}"><td class="mono">${j.id}</td><td>${j.phase} v${j.event_version}</td><td>${j.op}</td><td>${j.tbl}</td>
+      <td class="mono">${esc(Object.values(JSON.parse(j.key)).join(" / "))}</td><td class="mono">${esc(j.field||"")}</td>
+      <td class="mono">${esc(j.before ?? (j.op==="DELETE"?"(row)":""))}</td><td class="mono">${esc(j.after ?? (j.op==="INSERT"?"(new row)":""))}</td><td class="sub">${esc(j.reason)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="sub">Nothing applied yet.</div>`}
+    <h4>Notifications</h4>
+    ${d.notifications.map(n=>`<pre class="mono" style="white-space:pre-wrap;background:#0f151d;border:1px solid var(--line);border-radius:8px;padding:10px">${esc(n.body)}</pre>`).join("")}`;
+  $("#drawer").classList.add("open");
+}
+function closeDrawer(){ $("#drawer").classList.remove("open"); }
+$("#drawer").addEventListener("click", e => { if (e.target.id === "drawer") closeDrawer(); });
+
+async function preview(id){
+  const r = await api(`/api/events/${encodeURIComponent(id)}/preview`, {method:"POST"});
+  $("#pv").innerHTML = r.length ? r.map(p => `<pre class="mono" style="white-space:pre-wrap;background:#0f151d;border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:12px">DRY RUN · phase ${p.phase} · ${p.ok ? "would succeed" : "would FAIL: " + esc(p.error)} · nothing written
+${Object.entries(p.impacts).map(([k,v])=>k+":\n"+v.map(x=>"  - "+esc(x)).join("\n")).join("\n")}
+${p.checks.map(c=>(c.passed?"✓ ":"✗ ")+esc(c.name)).join("\n")}</pre>`).join("") : `<div class="sub" style="margin-top:10px">No pending phase.</div>`;
+}
+async function reverseEv(id){ if(!confirm("Reverse every change this event made and put it on hold?")) return;
+  const r = await api(`/api/events/${encodeURIComponent(id)}/reverse`, {method:"POST", body: JSON.stringify({reason:"manual reversal from dashboard"})});
+  toast(r.warnings.length ? r.warnings.join("; ") : "Reversed cleanly"); await refresh(); openEvent(id); }
+async function resolveEv(id, src){
+  const note = prompt(`Resolve ${id} by trusting ${src}. Note for the audit trail:`, "verified with registrar"); if (note === null) return;
+  await api(`/api/events/${encodeURIComponent(id)}/resolve`, {method:"POST", body: JSON.stringify({source: src, note})});
+  await refresh(); openEvent(id); }
+
+async function busy(btn, fn){ document.querySelectorAll("header button").forEach(b=>b.disabled=true);
+  try { await fn(); } finally { document.querySelectorAll("header button").forEach(b=>b.disabled=false); } }
+$("#bToday").onclick = () => busy(this, async()=>{ const r = await api("/api/clock/today",{method:"POST"}); toast(`${r.date}: ${r.ingest.new} new notices, ${r.applied.length} phases applied`); await refresh(); });
+$("#bNext").onclick = () => busy(this, async()=>{ const r = await api("/api/clock/advance",{method:"POST"}); toast(`${r.date}: ${r.ingest.new} new notices, ${r.applied.length} phases applied${r.ops?" · "+r.ops.join("; "):""}`); await refresh(); });
+$("#bReset").onclick = () => busy(this, async()=>{ if(!confirm("Reset demo data?")) return; await api("/api/demo/reset",{method:"POST"}); await refresh(); });
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { document.querySelectorAll("#tabs button").forEach(x=>x.classList.remove("on")); b.classList.add("on"); TAB = b.dataset.t; renderTab(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+refresh();
+</script>
+</body>
+</html>

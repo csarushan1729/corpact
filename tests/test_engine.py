@@ -1,0 +1,114 @@
+from datetime import date
+from decimal import Decimal as Dec
+
+from conftest import notice, pos, snapshot
+
+from corpact.app import build, run_demo
+from corpact.handlers import HANDLERS, Check
+from corpact.models import CAType
+
+INFY, MRF = "INE009A01021", "INE883A01011"
+SPLIT = {"ratio_new": "10", "ratio_old": "1"}
+
+
+def div(amount, function="NEW", received="2026-12-18"):
+    return notice("CUSTODIAN_MT564", 1, "INFYDIV", "CASH_DIVIDEND", INFY, "2026-12-22",
+                  {"amount": amount, "currency": "INR"}, function=function, pay="2026-12-29", received=received)
+
+
+def test_amendment_after_processing_reverses_and_reapplies(eng):
+    eng.submit(div("21.5"))
+    eng.set_clock(date(2026, 12, 22))
+    eng.run()
+    assert Dec(eng.repo.one("SELECT gross FROM entitlements WHERE account_id='ALPHA_FUND'")["gross"]) == 53750
+    eng.set_clock(date(2026, 12, 23))
+    eng.submit(div("22", "AMEND", "2026-12-23T08:00"))
+    assert Dec(eng.repo.one("SELECT gross FROM entitlements WHERE account_id='ALPHA_FUND'")["gross"]) == 55000
+    assert eng.repo.one("SELECT count(*) n FROM price_factors WHERE isin=?", INFY)["n"] == 1
+    assert Dec(eng.repo.one("SELECT limit_price FROM orders WHERE order_id='ORD-1003'")["limit_price"]) == Dec("1558")
+    j = eng.repo.one("SELECT count(*) n, sum(reversed_by IS NOT NULL) r FROM journal")
+    assert j["r"] == 3 and j["n"] == 6       # factor + bulk entitlements insert + order, each way
+    kinds = [r["kind"] for r in eng.repo.rows("SELECT kind FROM notifications ORDER BY id")]
+    assert kinds[-3:] == ["REVERSED", "AMENDED", "APPLIED"]
+    ev = eng.event(eng.repo.one("SELECT event_id FROM events")["event_id"])
+    assert ev.version == 2 and ev.status == "PARTIALLY_APPLIED"
+
+
+def test_cancellation_after_processing_restores_exact_state(eng):
+    before = snapshot(eng)
+    eng.submit(notice(terms=SPLIT))
+    eng.set_clock(date(2026, 12, 23))
+    eng.run()
+    assert snapshot(eng) != before
+    eng.submit(notice(terms=SPLIT, function="CANCEL", received="2026-12-23T12:00"))
+    assert snapshot(eng) == before
+    assert eng.repo.one("SELECT status FROM events")["status"] == "CANCELLED"
+
+
+def test_reversal_after_later_trade_removes_only_its_delta(eng):
+    eng.submit(notice(terms=SPLIT))
+    eng.set_clock(date(2026, 12, 23))
+    eng.run()
+    eng.conn.execute("UPDATE positions SET quantity='200' WHERE account_id='ALPHA_FUND' AND isin=?", (MRF,))
+    warnings = eng.reverse(eng.repo.one("SELECT event_id FROM events")["event_id"], "test")
+    assert any("removed only this event's delta" in w for w in warnings)
+    assert pos(eng, "ALPHA_FUND", MRF)["quantity"] == "65"        # 200 - (150 - 15)
+    assert eng.repo.one("SELECT status FROM events")["status"] == "EXCEPTION"   # held after manual reversal
+
+
+def test_running_twice_is_idempotent(eng):
+    eng.submit(notice(terms=SPLIT))
+    eng.set_clock(date(2026, 12, 23))
+    eng.run()
+    n = eng.repo.one("SELECT count(*) n FROM journal")["n"]
+    assert eng.run() == []
+    assert eng.repo.one("SELECT count(*) n FROM journal")["n"] == n
+
+
+def test_preview_is_a_dry_run(eng):
+    eng.submit(notice(terms=SPLIT))
+    eng.set_clock(date(2026, 12, 23))
+    before = snapshot(eng)
+    [p] = eng.preview(eng.repo.one("SELECT event_id FROM events")["event_id"])
+    assert p.ok and p.dry_run and "Positions" in p.impacts
+    assert snapshot(eng) == before and eng.repo.one("SELECT count(*) n FROM journal")["n"] == 0
+
+
+def test_failed_verification_rolls_back(eng, monkeypatch):
+    h = HANDLERS[CAType.STOCK_SPLIT]
+    monkeypatch.setattr(h, "verify", lambda *a: [Check("forced failure", False)])
+    before = snapshot(eng)
+    eng.submit(notice(terms=SPLIT))
+    eng.set_clock(date(2026, 12, 23))
+    [r] = eng.run()
+    assert not r.ok and "forced failure" in r.error
+    assert snapshot(eng) == before
+    assert eng.repo.one("SELECT status FROM events")["status"] == "EXCEPTION"
+
+
+def test_late_confirmation_is_applied_and_flagged(eng):
+    t = {"ratio_new": "1", "ratio_old": "10"}
+    eng.submit(notice("VENDOR_A", 2, "v", "REVERSE_SPLIT", "INE528G01035", terms=t))
+    eng.set_clock(date(2026, 12, 23))
+    assert eng.run() == []
+    assert eng.repo.one("SELECT count(*) n FROM notifications WHERE title LIKE '%NOT applied%'")["n"] == 1
+    eng.set_clock(date(2026, 12, 24))
+    eng.submit(notice("CUSTODIAN_MT564", 1, "c", "REVERSE_SPLIT", "INE528G01035", terms=t, received="2026-12-24"))
+    eng.run()
+    body = eng.repo.one("SELECT body FROM notifications WHERE kind='APPLIED'")["body"]
+    assert "Applied LATE" in body
+
+
+def test_full_demo_week():
+    eng = build(":memory:")
+    run_demo(eng)
+    statuses = {r["event_id"]: r["status"] for r in eng.repo.rows("SELECT event_id, status FROM events")}
+    assert len(statuses) == 9 and set(statuses.values()) == {"COMPLETED"}
+    assert eng.repo.one("SELECT count(*) n FROM positions WHERE CAST(quantity AS REAL) < 0")["n"] == 0
+    assert eng.repo.one("SELECT count(*) n FROM journal WHERE reversed_by IS NOT NULL")["n"] == 3
+    kinds = {r["kind"] for r in eng.repo.rows("SELECT DISTINCT kind FROM notifications")}
+    assert {"APPLIED", "EXCEPTION", "AMENDED", "REVERSED", "UNPARSED", "PENDING"} <= kinds
+    # every applied notification passed every verification check
+    import json
+    for r in eng.repo.rows("SELECT details FROM notifications WHERE kind='APPLIED'"):
+        assert all(c["passed"] for c in json.loads(r["details"])["checks"])
