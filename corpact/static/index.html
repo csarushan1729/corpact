@@ -38,6 +38,14 @@ a{color:var(--blue)}
 .btn.quiet{border-color:transparent;background:none;color:var(--ink2);font-weight:500}
 .btn.danger{color:var(--red)} .btn.go{color:var(--green);border-color:#B9DCC9} .btn.undo{color:var(--amber);border-color:#E9D2A6}
 .btn:disabled{opacity:.5;cursor:progress}
+.inbox{border:1px solid #F2C4BE;background:var(--red-bg);color:var(--red);border-radius:20px;padding:6px 12px;font-weight:600;font-size:13.5px}
+.inbox:hover{border-color:var(--red)}
+.mode small{display:block;font-size:12px;color:var(--ink3);margin-top:1px}
+.reasons{margin:8px 0 4px;padding-left:20px;font-size:14.5px} .reasons li{margin:2px 0}
+.rules{display:grid;grid-template-columns:minmax(260px,1fr) 2fr;gap:10px 24px;align-items:start;max-width:980px}
+.rules .lbl{font-weight:600;font-size:14px} .rules .lbl span{display:block;font-weight:400;color:var(--ink2);font-size:13px}
+.rules input[type=number]{width:110px}
+.chk{display:inline-flex;gap:6px;align-items:center;margin:0 14px 6px 0;font-size:14px}
 .live-only{display:none} body.live .live-only{display:inline-flex} body.live .demo-only{display:none}
 .actions-top{display:flex;gap:8px}
 
@@ -174,6 +182,7 @@ table.grid .num{text-align:right} table.grid th.num{text-align:right}
 <header class="top">
   <div class="mark">corpact<small>Corporate actions desk</small></div>
   <div class="mode" id="mode"><i></i><span>Demo week</span></div>
+  <button class="inbox" id="inbox" hidden onclick="showInbox()"></button>
   <div class="today"><span id="todayLabel">Today</span><b id="today">—</b></div>
   <div class="actions-top">
     <button class="btn primary demo-only" id="bToday">Run today</button>
@@ -196,7 +205,7 @@ table.grid .num{text-align:right} table.grid th.num{text-align:right}
       <button data-f="all" aria-pressed="true">Everything</button>
       <button data-f="you" aria-pressed="false">Needs you</button>
       <button data-f="books" aria-pressed="false">Changes to the books</button>
-      <button data-f="fix" aria-pressed="false">Corrections and undo</button>
+      <button data-f="fix" aria-pressed="false">Approvals, corrections, undo</button>
     </div>
     <div class="feed" id="feed" aria-live="polite"></div>
   </section>
@@ -209,6 +218,7 @@ table.grid .num{text-align:right} table.grid th.num{text-align:right}
     <button role="tab" data-t="cash" aria-selected="false">Cash</button>
     <button role="tab" data-t="prices" aria-selected="false">Price history</button>
     <button role="tab" data-t="sources" aria-selected="false">Data sources</button>
+    <button role="tab" data-t="rules" aria-selected="false">Approval rules</button>
     <button role="tab" data-t="notify" aria-selected="false">Notifications</button>
   </div>
   <div class="panel" id="panel"></div>
@@ -288,22 +298,25 @@ function situation(e) {  // [group, label, tone]
   const pay = e.pay_date && e.pay_date !== e.ex_date;
   switch (e.status) {
     case "EXCEPTION": return hasConflict(e) ? ["you", "Needs your decision", "red"] : ["you", "Couldn't apply", "red"];
+    case "AWAITING_APPROVAL": return ["you", "Needs your approval", "red"];
     case "PENDING_CONFIRMATION": return ["wait", (e.flags||[]).some(f=>f.type==="missing") ? "Waiting for details" : "Waiting for confirmation", "amber"];
-    case "CONFIRMED": return ["sched", `Applies ${shortDay(e.ex_date)}`, "blue"];
+    case "CONFIRMED": return ["sched", `${e.approved ? "Approved, applies" : "Applies"} ${shortDay(e.ex_date)}`, "blue"];
     case "PARTIALLY_APPLIED": return ["prog", pay ? `Applied, payment ${shortDay(e.pay_date)}` : "Applied", "green"];
     case "COMPLETED": return ["done", "Done", "green"];
-    case "ON_HOLD": return ["hold", "On hold (undone)", "amber"];
+    case "ON_HOLD": return (e.resolution || {}).rejected ? ["hold", "Rejected", "grey"] : ["hold", "On hold (undone)", "amber"];
     case "CANCELLED": return ["hold", "Cancelled", "grey"];
     case "NOT_HELD": return ["notours", "Not in our books", "grey"];
   }
   return ["done", e.status, "grey"];
 }
-const GROUPS = [["you","Needs your decision"],["wait","Waiting for information"],["sched","Scheduled"],["prog","Applied, payment pending"],["done","Done"],["hold","Undone or cancelled"],["notours","Not in our books (nothing to do)"]];
+const GROUPS = [["you","Needs you"],["wait","Waiting for information"],["sched","Scheduled"],["prog","Applied, payment pending"],["done","Done"],["hold","Undone, rejected or cancelled"],["notours","Not in our books (nothing to do)"]];
 const KIND = {APPLIED:["Applied","green"], ANNOUNCED:["Announced","blue"], PENDING:["Waiting","amber"], EXCEPTION:["Needs you","red"],
   AMENDED:["Corrected","amber"], REVERSED:["Undone","amber"], CANCELLED:["Cancelled","grey"], UNPARSED:["Couldn't read","amber"],
-  SOURCE_DOWN:["Source down","red"], SOURCE_RECOVERED:["Source back","green"], TEST:["Test","blue"], NOT_HELD:["Not in our books","grey"]};
-const FILTERS = {all: () => true, you: n => ["EXCEPTION","UNPARSED","SOURCE_DOWN"].includes(n.kind),
-  books: n => n.kind === "APPLIED", fix: n => ["AMENDED","REVERSED","CANCELLED"].includes(n.kind)};
+  SOURCE_DOWN:["Source down","red"], SOURCE_RECOVERED:["Source back","green"], TEST:["Test","blue"], NOT_HELD:["Not in our books","grey"],
+  APPROVAL:["Needs approval","red"], RESUMED:["Re-applied","green"], APPROVED:["Approved","green"], REJECTED:["Rejected","grey"]};
+const FILTERS = {all: () => true, you: n => ["EXCEPTION","APPROVAL","UNPARSED","SOURCE_DOWN"].includes(n.kind),
+  books: n => n.kind === "APPLIED",
+  fix: n => ["AMENDED","REVERSED","RESUMED","CANCELLED","APPROVED","REJECTED"].includes(n.kind)};
 
 // ===================================================================== ledger component
 function ledger(data, emptyText="No changes.") {
@@ -324,13 +337,24 @@ async function refresh() {
   const [st, evs, notes] = await Promise.all([api("/api/state"), api("/api/events"), api("/api/notifications")]);
   STATE = st; SRC = st.source_names || {}; EVENTS = evs; NOTES = notes;
   document.body.classList.toggle("live", st.mode === "live");
-  $("#mode span").textContent = st.mode === "live" ? "Live: NSE data" : "Demo week (sample data)";
+  const w = st.watcher;
+  const hm = t => new Date(t).toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"});
+  $("#mode span").innerHTML = st.mode === "live"
+    ? `Live: watching NSE automatically<small>${w && w.last_poll ? `checked ${hm(w.last_poll)}` : "first check running"}${w && w.next_poll ? `, next about ${hm(w.next_poll)}` : ""}</small>`
+    : "Demo week (sample data)";
+  const nYou = Object.values(st.inbox || {}).reduce((a, b) => a + b, 0);
+  $("#inbox").hidden = !nYou;
+  $("#inbox").textContent = `${nYou} need${nYou === 1 ? "s" : ""} you`;
   $("#todayLabel").textContent = st.mode === "live" ? "Today in India" : "Simulated date";
   $("#today").textContent = new Date(st.clock + "T00:00:00").toLocaleDateString("en-GB", {weekday:"short", day:"numeric", month:"short", year:"numeric"});
   renderList(); renderFeed(); await renderTab();
   if (OPEN) openEvent(OPEN, true);
 }
 
+function showInbox() {
+  FILTER = "you"; document.querySelectorAll("#seg button").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === "you")); renderFeed();
+  $("#list").scrollIntoView({behavior: "smooth"});
+}
 function renderList() {
   if (!EVENTS.length) {
     $("#list").innerHTML = `<div class="empty">No corporate actions yet. ${STATE.mode === "live" ? "Choose <b>Check NSE now</b> to read today's announcements." : "Choose <b>Run today</b> to read the day's announcements from the exchange, the custodian and the data vendors."}</div>`;
@@ -358,12 +382,25 @@ function message(n, inSheet=false) {
   acts.push(`<button class="linkbtn" onclick="toggleDetails(this)">Details</button>`);
   const buttons = [];
   const evNow = EVENTS.find(e => e.event_id === n.event_id);
-  if (n.event_id && n.kind === "EXCEPTION" && n.event_status === "EXCEPTION" && !inSheet) {
-    if (evNow && hasConflict(evNow)) buttons.push(`<button class="btn primary" onclick="openEvent('${n.event_id}')">Decide</button>`);
+  const st = evNow ? evNow.status : n.event_status;
+  if (n.event_id && n.kind === "EXCEPTION" && st === "EXCEPTION") {
+    if (evNow && hasConflict(evNow)) { if (!inSheet) buttons.push(`<button class="btn primary" onclick="openEvent('${n.event_id}')">Decide</button>`); }
     else buttons.push(`<button class="btn" onclick="retryEv('${n.event_id}')">Try again</button>`);
   }
+  if (n.event_id && n.kind === "APPROVAL" && st === "AWAITING_APPROVAL") {
+    buttons.push(`<button class="btn primary" onclick="approveEv('${n.event_id}')">Approve</button>`, `<button class="btn" onclick="rejectEv('${n.event_id}')">Reject</button>`);
+    if (!inSheet) buttons.push(`<button class="btn quiet" onclick="openEvent('${n.event_id}')">See what it will change</button>`);
+  }
+  if (n.event_id && n.kind === "APPLIED" && ["COMPLETED","PARTIALLY_APPLIED"].includes(st) && isLatestApplied(n))
+    buttons.push(`<button class="btn undo" onclick="reverseEv('${n.event_id}')">Undo</button>`);
+  if (n.event_id && ["REVERSED","REJECTED"].includes(n.kind) && st === "ON_HOLD" && isLatestFor(n))
+    buttons.push(n.kind === "REJECTED" ? `<button class="btn go" onclick="approveEv('${n.event_id}')">Approve after all</button>`
+                                       : `<button class="btn go" onclick="reapplyEv('${n.event_id}')">Apply it again</button>`);
   let settled = "";
-  if (n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)) {
+  if (n.event_id && n.kind === "APPROVAL" && st && st !== "AWAITING_APPROVAL") {
+    settled = (evNow && (evNow.resolution || {}).rejected) ? `<div class="settled" style="color:var(--ink3)">Rejected.</div>`
+      : `<div class="settled">✓ Approved${evNow && evNow.approved && evNow.approved.note ? `: “${esc(evNow.approved.note)}”` : ""}.</div>`;
+  } else if (n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)) {
     const ev = EVENTS.find(e => e.event_id === n.event_id) || {status: n.event_status};
     const now = {CONFIRMED: `It is scheduled for ${shortDay(ev.ex_date)}`, PARTIALLY_APPLIED: "It has been applied", COMPLETED: "It is done",
                  ON_HOLD: "It is on hold", CANCELLED: "It was cancelled"}[ev.status] || "";
@@ -387,6 +424,8 @@ async function toggleChanges(btn, id) {
   box.innerHTML = `<p class="lead">Loading…</p>`; box.hidden = false;
   box.innerHTML = ledger(await api(`/api/notifications/${id}/changes`));
 }
+function isLatestApplied(n) { return !NOTES.some(m => m.event_id === n.event_id && m.id > n.id && ["APPLIED","REVERSED"].includes(m.kind)); }
+function isLatestFor(n) { return !NOTES.some(m => m.event_id === n.event_id && m.id > n.id && ["REVERSED","REJECTED","APPROVED","APPLIED","RESUMED"].includes(m.kind)); }
 function toggleDetails(btn) { const b = btn.closest(".msg").querySelector("[data-details]"); b.hidden = !b.hidden; }
 document.querySelectorAll("#seg button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#seg button").forEach(x => x.setAttribute("aria-pressed", x === b)); FILTER = b.dataset.f; renderFeed(); });
@@ -425,6 +464,11 @@ async function openEvent(id, quiet=false) {
       <p>The sources disagree on the <b>${[...new Set(conflicted.map(f => LBL[f]))].join(" and ")}</b>. Nothing has been applied, and nothing will be until you choose which one is right.</p>
       <div class="choices">${srcs.filter(s => conflicted.some(f => val(latest[s], f) != null)).map(s => choiceBtn(s, valuesOf(s))).join("")}</div>
       <p style="font-size:13.5px;color:var(--ink2)">Check the company's exchange filing before choosing. Your choice and your note are kept in the audit trail, and you can change it later.</p></div>`;
+  } else if (e.status === "AWAITING_APPROVAL") {
+    panel = `<div class="state amber"><h2>Needs your approval</h2>
+      <p>This won't be applied automatically, because:</p><ul class="reasons">${(e.approval_reasons || []).map(r => `<li>${esc(r)}</li>`).join("")}</ul>
+      <p>Check the terms and the preview of what will change below, then decide.${e.ex_date > today ? ` It is due on ${day(e.ex_date)}.` : " Its date has passed, so it applies as soon as you approve."}</p>
+      <div class="choices"><button class="btn primary" onclick="approveEv('${e.event_id}')">Approve</button><button class="btn" onclick="rejectEv('${e.event_id}')">Reject</button></div></div>`;
   } else if (e.status === "EXCEPTION") {
     const fail = d.notifications.slice().reverse().find(n => n.kind === "EXCEPTION");
     const why = fail ? (fail.details.impact || [])[0] || "" : "";
@@ -439,6 +483,9 @@ async function openEvent(id, quiet=false) {
       ? `<div class="state amber"><h2>Waiting for the full details</h2><p>${esc(srcs.map(srcName).join(" and "))} announced this, but without the ${esc(missing.map(m => LBL[m] || m).join(", "))}. It completes on its own when another source sends them.</p></div>`
       : `<div class="state amber"><h2>Waiting for confirmation</h2><p>So far only ${esc(srcs.map(srcName).join(" and "))} has reported this. A single data vendor isn't trusted on its own, so it waits for the exchange, the custodian or a second vendor to confirm.</p>
          <div class="choices">${srcs.map(s => `<button class="choice" onclick="decide('${e.event_id}','${s}')"><b>Confirm it myself</b><span>use ${esc(srcName(s))}'s terms</span></button>`).join("")}</div></div>`;
+  } else if (e.status === "ON_HOLD" && res.rejected) {
+    panel = `<div class="state grey"><h2>Rejected</h2><p>You rejected this${res.note && res.note.trim() ? ` (“${esc(res.note)}”)` : ""}, so it hasn't been applied. If that changes, approve it and it is applied straight away (or on its date).</p>
+      <div class="choices"><button class="btn go" onclick="approveEv('${e.event_id}')">Approve after all</button></div></div>`;
   } else if (e.status === "ON_HOLD") {
     panel = `<div class="state amber"><h2>On hold: you undid this</h2><p>Every change it made was restored${res.note && res.note.trim() ? ` (your note: “${esc(res.note)}”)` : ""}. Nothing will happen until you apply it again.</p>
       <div class="choices"><button class="btn go" onclick="reapplyEv('${e.event_id}')">Apply it again</button></div></div>`;
@@ -448,7 +495,7 @@ async function openEvent(id, quiet=false) {
     panel = `<div class="state grey"><h2>Cancelled</h2><p>The source withdrew this corporate action.${e.phases_done.length ? "" : " Nothing had been applied."}</p></div>`;
   } else if (e.status === "CONFIRMED" && next) {
     const n = daysTo(phDate(next));
-    panel = `<div class="state blue"><h2>Scheduled for ${day(phDate(next))}</h2><p>Nothing has changed yet. ${n > 0 ? `In ${n} day${n > 1 ? "s" : ""}` : "Today"}, ${esc(next[2])} automatically.</p></div>`;
+    panel = `<div class="state blue"><h2>${e.approved ? "Approved, scheduled" : "Scheduled"} for ${day(phDate(next))}</h2><p>${e.approved ? `You approved it${e.approved.note ? ` (“${esc(e.approved.note)}”)` : ""}. ` : "It is routine, so it needs no approval. "}Nothing has changed yet. ${n > 0 ? `In ${n} day${n > 1 ? "s" : ""}` : "Today"}, ${esc(next[2])} automatically.</p></div>`;
   } else if (e.status === "PARTIALLY_APPLIED") {
     panel = `<div class="state green"><h2>Applied on ${day(e.ex_date)}</h2><p>Holdings, prices and orders are updated.${next ? ` On ${day(phDate(next))}, ${esc(next[2])}.` : ""}</p>
       <div class="choices"><button class="btn undo" onclick="reverseEv('${e.event_id}')">Undo this corporate action</button></div></div>`;
@@ -464,6 +511,8 @@ async function openEvent(id, quiet=false) {
   // ---- steps (a real sequence)
   const confirmed = !["PENDING_CONFIRMATION","EXCEPTION"].includes(e.status) || e.phases_done.length > 0;
   const steps = [["Announced", d.notices.length ? day(d.notices[0].received_at.slice(0,10)) : "", true], ["Confirmed", decided ? "by your decision" : confirmed ? "sources agree" : "", confirmed],
+    ...((e.approval_reasons || []).length || e.approved || e.status === "AWAITING_APPROVAL" || res.rejected
+        ? [["Approved", e.approved ? "by you" : res.rejected ? "rejected" : "waiting for you", !!e.approved && e.status !== "AWAITING_APPROVAL"]] : []),
     ...PH.map(p => [p[1], day(phDate(p)), e.phases_done.includes(p[0])])];
   const firstOpen = steps.findIndex(s => !s[2]);
   const stepsHtml = `<ol class="steps" aria-label="Progress">${steps.map(([l, dt, done], i) => `<li class="${done ? "done" : i === firstOpen ? "cur" : ""}"><b>${l}</b>${esc(dt)}</li>`).join("")}</ol>`;
@@ -493,7 +542,7 @@ async function openEvent(id, quiet=false) {
   let changeHtml = "";
   if (e.phases_done.length) {
     changeHtml = `<h2 class="sec">What it changed</h2><p class="lead">Old values are struck through; new values are in bold.</p>${ledger(await api(`/api/events/${encodeURIComponent(id)}/changes`))}`;
-  } else if (["CONFIRMED"].includes(e.status)) {
+  } else if (["CONFIRMED","AWAITING_APPROVAL"].includes(e.status)) {
     const pv = await api(`/api/events/${encodeURIComponent(id)}/preview`, {method:"POST"});
     const p = pv[0];
     changeHtml = `<h2 class="sec">What it will change</h2>${p && p.ok ? `<p class="lead">A dry run against today's books. Nothing has been written yet.</p>${ledger(p.rows)}` :
@@ -550,6 +599,22 @@ async function reverseEv(id) {
   toast(r.warnings.length ? `Undone. ${r.warnings.length} item(s) need review` : "Undone. Everything was restored");
   FILTER = "all"; document.querySelectorAll("#seg button").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === "all"));
   await refresh(); flashNewest();
+}
+async function approveEv(id) {
+  const e = EVENTS.find(x => x.event_id === id) || {};
+  const why = (e.approval_reasons || []).length ? `It needed approval because ${esc(e.approval_reasons.join("; "))}. ` : "";
+  const note = await ask({title: `Approve ${title(e)} for ${e.name || id}?`, text: `${why}Once approved it is applied ${e.ex_date > STATE.clock ? `on ${day(e.ex_date)}` : "now"}.`,
+    input: "Note for the audit trail (what you checked)", ok: "Approve"});
+  if (note === null) return;
+  const r = await api(`/api/events/${encodeURIComponent(id)}/approve`, {method:"POST", body: JSON.stringify({note: note.trim()})});
+  toast(r.status === "CONFIRMED" ? `Approved. Applies on ${day(e.ex_date)}` : "Approved and applied"); await refresh(); flashNewest();
+}
+async function rejectEv(id) {
+  const e = EVENTS.find(x => x.event_id === id) || {};
+  const note = await ask({title: `Reject ${title(e)} for ${e.name || id}?`, text: "It won't be applied. You can still approve it later.", input: "Why? (kept in the audit trail)", ok: "Reject"});
+  if (note === null) return;
+  await api(`/api/events/${encodeURIComponent(id)}/reject`, {method:"POST", body: JSON.stringify({note: note.trim()})});
+  toast("Rejected. It won't be applied"); await refresh(); flashNewest();
 }
 async function retryEv(id) {
   const r = await api(`/api/events/${encodeURIComponent(id)}/retry`, {method:"POST"});
@@ -613,6 +678,23 @@ async function renderTab() {
       ${http.length ? `<h3 style="font-size:15px;margin:18px 0 6px">Connections</h3><table class="grid"><thead><tr><th>Host</th><th class="num">Requests</th><th class="num">Failed</th><th class="num">Retries</th><th class="num">Typical time</th><th>Protection</th></tr></thead><tbody>${
         http.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${v.requests}</td><td class="num">${v.failed}</td><td class="num">${v.retries}</td><td class="num">${v.p50_ms != null ? num(v.p50_ms, 0) + " ms" : ""}</td>
           <td><span class="tag ${v.breaker === "closed" ? "green" : "red"}">${v.breaker === "closed" ? "normal" : "paused after repeated failures"}</span></td></tr>`).join("")}</tbody></table>` : ""}`;
+  } else if (TAB === "rules") {
+    const pol = await api("/api/policy");
+    const types = [["MERGER","Mergers"],["SPIN_OFF","Demergers"],["RIGHTS_ISSUE","Rights issues"],["REVERSE_SPLIT","Share consolidations"],["DELISTING","Delistings"],
+                   ["STOCK_DIVIDEND","Stock dividends"],["BONUS_ISSUE","Bonus issues"],["STOCK_SPLIT","Stock splits"],["CASH_DIVIDEND","Cash dividends"],["SYMBOL_CHANGE","Ticker changes"]];
+    p.innerHTML = `<p class="lead">Routine corporate actions are applied automatically. Anything matching a rule below waits in <b>Needs you</b> for someone to approve or reject it, and a corrected action needs approval again. Every action can be undone afterwards.</p>
+      <div class="rules">
+        <div class="lbl">Rules are on<span>Turn off to apply everything automatically.</span></div><div><label class="chk"><input type="checkbox" id="rOn" ${pol.enabled ? "checked" : ""}> Ask for approval when a rule matches</label></div>
+        <div class="lbl">Always need approval<span>Actions that change what holders own.</span></div>
+        <div>${types.map(([k, l]) => `<label class="chk"><input type="checkbox" class="rType" value="${k}" ${(pol.structural || []).includes(k) ? "checked" : ""}> ${l}</label>`).join("")}</div>
+        <div class="lbl">Large holdings<span>Approval needed if the holdings affected are worth more than this.</span></div>
+        <div>₹ <input class="field" type="number" id="rVal" min="0" step="1" value="${(pol.max_auto_value || 0) / 1e5}"> lakh</div>
+        <div class="lbl">Large dividends<span>Approval needed if a dividend is bigger than this share of the price.</span></div>
+        <div><input class="field" type="number" id="rYield" min="0" step="0.5" value="${pol.max_dividend_yield_pct ?? 5}"> % of the last price &nbsp; <label class="chk"><input type="checkbox" id="rSpecial" ${pol.special_dividends ? "checked" : ""}> and every special dividend</label></div>
+        <div class="lbl">Late announcements<span>If the ex-date passed a while ago, prices have already moved: check first.</span></div>
+        <div>more than <input class="field" type="number" id="rLate" min="0" step="1" value="${pol.late_days ?? 1}"> day(s) after the ex-date</div>
+        <div></div><div><button class="btn primary" onclick="saveRules()">Save rules</button> <span class="lead" style="margin:0 0 0 8px">Applies to actions that haven't been applied yet.</span></div>
+      </div>`;
   } else if (TAB === "notify") {
     const m = await api("/api/messaging"), hooks = (m.webhooks || []).filter(h => h.active);
     p.innerHTML = `<div class="explain">
@@ -648,6 +730,12 @@ function chart(pr) {
     <path d="${path("close")}" fill="none" stroke="#9AA3B2" stroke-width="1.6"/><path d="${path("adj_close")}" fill="none" stroke="#1F5FBF" stroke-width="2.2"/>${lab}
     <g font-size="12"><line x1="${L}" x2="${L+22}" y1="${H-B+20}" y2="${H-B+20}" stroke="#9AA3B2" stroke-width="2"/></g></svg>
     <p class="lead" style="margin:4px 0"><span style="color:#9AA3B2;font-weight:700">━</span> price as traded &nbsp; <span style="color:#1F5FBF;font-weight:700">━</span> adjusted for corporate actions</p>`;
+}
+async function saveRules(){
+  const body = {enabled: $("#rOn").checked, structural: [...document.querySelectorAll(".rType:checked")].map(x => x.value),
+    max_auto_value: Math.round(Number($("#rVal").value) * 1e5), max_dividend_yield_pct: Number($("#rYield").value),
+    special_dividends: $("#rSpecial").checked, late_days: Number($("#rLate").value)};
+  await api("/api/policy", {method:"PUT", body: JSON.stringify(body)}); toast("Rules saved"); renderTab();
 }
 async function addHook(){ const url = $("#whurl").value.trim(); if (!url) return toast("Paste a webhook URL first");
   const r = await api("/api/webhooks", {method:"POST", body: JSON.stringify({url, format: $("#whfmt").value, min_severity: $("#whsev").value})});

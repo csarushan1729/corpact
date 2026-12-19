@@ -2,14 +2,19 @@
 
 A Python system that **learns about corporate actions from several sources, decides what is true, fixes every
 affected data point (positions, prices, orders, cash, security master), proves the fix is correct, and notifies
-you**: *"this corporate action happened → it impacted this → this is what I fixed"*. Every change is journaled and can
-be undone, so a later amendment or cancellation is handled automatically.
+you**: *"this corporate action happened → it impacted this → this is what I fixed"*.
+
+It runs as a desk, not a script. In live mode it **watches NSE on its own** (every 5 minutes) and works out
+what each new announcement means for the book. **Routine actions are applied automatically**, and **actions that
+need a person** (mergers, demergers, rights, special or unusually large dividends, late announcements, large holdings)
+**wait for Approve / Reject**. Every change is journaled, so anything can be **undone and re-applied** from the message
+itself. A later amendment or cancellation is reversed and re-applied automatically.
 
 ```
 pip install -e ".[dev]"
 python -m corpact demo        # a full simulated week: 9 corporate actions across 4 data sources
 python -m corpact serve       # live dashboard at http://127.0.0.1:8000  (Process today → Next business day ▸)
-pytest                        # 93 tests, incl. randomized fast-path ≡ reference-path checks
+pytest                        # 97 tests, incl. randomized fast-path ≡ reference-path checks
 python -m corpact live-check  # hit the REAL NSE endpoints from your machine, report + record
 python -m corpact serve --live  # dashboard on real NSE data, real clock
 python -m corpact bench --holders 1000000   # latency benchmark
@@ -185,13 +190,34 @@ Other kinds: `ANNOUNCED`, `PENDING`, `EXCEPTION` (with **ACTION NEEDED**), `AMEN
 * **Books**: holdings, open orders, cash, price history (as traded vs adjusted), data-source health, and
   **Notifications**, where you connect Slack/Teams or any system, send a test and read the delivery log.
 
+### 4b. What is automatic and what needs a person
+
+Every confirmed action goes through an **approval policy** before anything is written. The rules are editable in the
+dashboard (**Approval rules** tab) or with `PUT /api/policy`:
+
+| Rule (default) | Why |
+|---|---|
+| Mergers, demergers, rights issues, consolidations, delistings, stock dividends always need approval | They change *what* holders own, not just how many |
+| Special dividends, or a dividend above 5% of the last price | Commonly mis-keyed by vendors; large cash impact |
+| Announced more than 1 day after its ex-date | Prices have already moved; check before back-adjusting |
+| Holdings affected worth more than ₹50 lakh | Size alone warrants a second pair of eyes |
+
+Anything else (ordinary dividends, bonus issues, splits, ticker changes) is applied automatically on its date.
+
+An action that matches a rule goes to **AWAITING_APPROVAL**. A **Needs approval** message says why and carries
+**Approve**, **Reject** and a dry-run preview of exactly what will change. **Approval is tied to the event version**:
+if a source corrects the terms after you approved, the action comes back to you with "it was corrected, needs your
+approval again". **Reject** puts it on hold with your reason, and **Approve after all** is still possible later.
+Every approval and rejection is recorded with the person's note. The header shows how many items need you, and live mode
+shows when NSE was last checked and when it will be checked next.
+
 ### 5. Undo, and when the information changes after the fix
 
-**Manual undo.** Any applied event can be undone from its message or its detail page. Every change is replayed
+**Manual undo.** Any applied event can be undone straight from its "Applied" message, or from its detail page. Every change is replayed
 backwards from the journal, and a `REVERSED` message lists exactly what was put back, for example
 `ALPHA_FUND RELIANCE: quantity 2,000 → 1,000`, `ORD-1001: limit_price 750.00 → 1500.00`, and the price adjustment
 removed. The event goes **ON_HOLD**: the scheduler won't touch it, and new notices won't lift the hold, until a
-person clicks **Re-apply**. Re-applying keeps any earlier ops decision (e.g. "trust VENDOR_A") and rebuilds exactly
+person clicks **Apply it again** (on the "Undone" message or the detail page). Re-applying keeps any earlier ops decision (e.g. "trust VENDOR_A") and rebuilds exactly
 the same state, which a test checks.
 
 **Automatic amendment / cancellation.**
@@ -265,7 +291,7 @@ simulates the market close:
 | Event | Sources | What it demonstrates |
 |---|---|---|
 | RELIANCE bonus 1:1 | NSE + MT564 | Agreement, positions doubled, orders re-sized, history halved |
-| INFY dividend ₹21.50 → **₹22** | MT564 + vendor A, then MT564 `REPL` | **Amendment after processing**: automatic reverse + re-apply; tier-1 wins over the vendor, dissent flagged |
+| INFY dividend ₹21.50 → **₹22** | MT564 + vendor A, then MT564 `REPL` | **Needs approval** (holdings > ₹50 lakh), then **amendment after processing**: reversed, **asks for approval again**, re-applied |
 | MRF split 10:1 | NSE only | Exchange text parsing (face value ₹10 → ₹1), face value updated |
 | TCS dividend 24 vs **42** | vendor A vs vendor B | **Conflict → EXCEPTION**, held through the ex-date, resolved by ops, applied late |
 | YESBANK consolidation 1:10 | vendor A, then MT564 a day after the ex-date | **Unconfirmed at ex-date → alert → applied late**; cash-in-lieu; 5-share order cancelled |
@@ -275,13 +301,15 @@ simulates the market close:
 | ZOMATO → ETERNAL | MT564 + vendor B | Symbology: the old ticker still resolves |
 | TCS "Buy Back" | NSE | Voluntary event: routed to ops instead of being auto-applied |
 
-At the end: 9/9 events COMPLETED, 85 journaled field changes (5 of them reversed by the amendment), every
+In `python -m corpact demo` the scripted ops desk approves each item that needs approval; in the dashboard you do it
+yourself. At the end: 9/9 events COMPLETED, 85 journaled field changes (5 of them reversed by the amendment), every
 verification check passed.
 
 ## API
 
 `GET /api/events`, `GET /api/events/{id}` (golden record + each source's view + journal), `POST /api/events/{id}/preview`
-(dry run), `POST /api/events/{id}/resolve` `{source | terms, note}`, `POST /api/events/{id}/reverse`,
+(dry run), `POST /api/events/{id}/approve` / `reject` `{note}`, `POST /api/events/{id}/resolve` `{source | terms, note}`,
+`POST /api/events/{id}/reverse` / `reapply` / `retry`, `GET|PUT /api/policy`,
 `POST /api/notices`, `POST /api/ingest`, `POST /api/run`, `POST /api/clock/advance`, `GET /api/prices/{isin}`
 (raw + adjusted), `GET /api/positions | orders | cash | securities | notifications`. OpenAPI docs are at `/docs`.
 

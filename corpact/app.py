@@ -39,6 +39,8 @@ def build(db_path: str = ":memory:", console: bool = False, jsonl: str | None = 
     if webhook:
         channels.append(WebhookChannel(webhook))
     engine = Engine(conn, default_sources(feeds) if seed_demo else [], Notifier(conn, channels))
+    if engine.policy() is None:
+        engine.set_policy({})                       # default rules: routine = automatic, the rest needs approval
     from .webhooks import WebhookDispatcher
     engine.webhooks = WebhookDispatcher(conn, engine.lock)
     engine.notifier.channels.append(engine.webhooks)
@@ -67,6 +69,10 @@ def step(engine: Engine, d: date, ops: bool = True) -> dict:
             if action == "resolve":
                 engine.resolve(eid, **kw)
                 out.setdefault("ops", []).append(f"ops resolved {eid} → {kw['source']}")
+        # the scripted ops person reviews the approval queue each morning and signs everything off
+        for r in engine.repo.rows("SELECT event_id FROM events WHERE status='AWAITING_APPROVAL' ORDER BY ex_date"):
+            engine.approve(r["event_id"], note="reviewed terms and preview (scripted demo)")
+            out.setdefault("ops", []).append(f"ops approved {r['event_id']}")
     close_day(engine.conn, d)
     return out
 

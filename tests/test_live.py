@@ -126,17 +126,22 @@ def test_live_bootstrap_end_to_end(tmp_path):
     assert rep["security_master"]["added"] == 6
     assert rep["book"]["stocks_in_book"] == 6            # every announced stock, incl. AGM-only and buyback
     ev = {r["event_id"]: r["status"] for r in engine.repo.rows("SELECT event_id, status FROM events")}
-    # past bonus applied late, today's dividend fully applied, future ones scheduled
-    assert ev["CA-20261218-RELIANCE-BONUS"] == "COMPLETED"
-    assert ev["CA-20261221-INFY-DIV"] == "COMPLETED"
-    assert ev["CA-20261222-ITC-DIV"] == "CONFIRMED" and ev["CA-20261223-MRF-SPLIT"] == "CONFIRMED"
-    q = engine.repo.one("SELECT quantity FROM positions WHERE account_id='ALPHA_FUND' AND isin='INE002A01018'")
-    assert q["quantity"] == "2000"
+    # policy: routine + today = automatic; late, special or large = waits for a person
+    assert ev["CA-20261221-INFY-DIV"] == "COMPLETED"                     # routine dividend, due today
+    assert ev["CA-20261218-RELIANCE-BONUS"] == "AWAITING_APPROVAL"       # ex-date 3 days ago: prices already moved
+    assert ev["CA-20261222-ITC-DIV"] == "AWAITING_APPROVAL"              # special dividend
+    assert ev["CA-20261223-MRF-SPLIT"] == "AWAITING_APPROVAL"            # ₹19 crore of holdings affected
+    kinds = [r["kind"] for r in engine.repo.rows("SELECT kind FROM notifications")]
+    assert kinds.count("APPROVAL") == 3
     tds = engine.repo.one("SELECT gross, tax FROM entitlements WHERE account_id='CLIENT_RAO'")
     assert Dec(tds["gross"]) == Dec("1010.50") and Dec(tds["tax"]) == Dec("101.05")
-    # next day: ITC dividend becomes due
-    runner.poll(date(2026, 12, 22))
-    assert engine.repo.one("SELECT status FROM events WHERE event_id='CA-20261222-ITC-DIV'")["status"] == "COMPLETED"
+    assert engine.approve("CA-20261218-RELIANCE-BONUS", "checked the NSE circular") == "COMPLETED"
+    q = engine.repo.one("SELECT quantity FROM positions WHERE account_id='ALPHA_FUND' AND isin='INE002A01018'")
+    assert q["quantity"] == "2000"
+    assert engine.reject("CA-20261223-MRF-SPLIT", "waiting for the scheme") == "ON_HOLD"
+    runner.poll(date(2026, 12, 23))
+    assert engine.event("CA-20261223-MRF-SPLIT").status == "ON_HOLD"          # rejected stays off
+    assert engine.approve("CA-20261223-MRF-SPLIT", "scheme received") == "COMPLETED"   # …until approved
 
 
 def test_live_source_outage_alerts_once_and_recovers(tmp_path):

@@ -39,6 +39,6 @@ services:
       - key: CORPACT_ARCHIVE
         value: /tmp/raw
       - key: CORPACT_POLL_SECONDS
-        value: "900"
+        value: "300"
       - key: CORPACT_API_KEY
         generateValue: true
