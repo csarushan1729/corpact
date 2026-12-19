@@ -162,12 +162,15 @@ def test_live_mode_over_http(tmp_path):
     c = TestClient(create_app(str(tmp_path / "l.db"), mode="live", live_client=cl, start_background=False))
     assert c.get("/api/state").json()["mode"] == "live"
     boot = c.post("/api/live/poll").json()["bootstrap"]
-    assert boot["security_master"]["added"] == 6 and boot["poll"]["nse_rows"] == 6
+    assert boot["security_master"]["added"] == 6 and boot["poll"]["nse_rows"] == 7
     h = c.get("/api/sources/health").json()
     assert h["sources"]["NSE_API"]["state"] == "UP"
     assert h["http"]["www.nseindia.com"]["ok"] >= 1 and h["http"]["www.nseindia.com"]["breaker"] == "closed"
     assert c.post("/api/clock/advance").status_code == 409        # demo-only endpoint
-    assert len(c.get("/api/events").json()) == 4
+    evs = c.get("/api/events").json()
+    assert len(evs) == 5
+    smeco = [e for e in evs if e["isin"] == "INE999Z01011"][0]
+    assert smeco["status"] == "NOT_HELD" and smeco["symbol"] == "SMECO" and smeco["in_master"] is False
 
 
 def test_slack_format_and_test_message():

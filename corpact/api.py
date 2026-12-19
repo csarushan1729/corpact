@@ -101,10 +101,10 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
         r = dict(r)
         for k in ("terms", "phases_done", "flags", "resolution"):
             r[k] = json.loads(r[k]) if r.get(k) else ([] if k in ("phases_done", "flags") else None)
-        sec = repo.security(r["isin"]) or {}
-        r["symbol"], r["name"] = sec.get("symbol"), sec.get("name")
         try:
             ev = engine.event(r["event_id"])
+            r["name"], r["symbol"] = engine.display(ev)
+            r["in_master"] = bool(repo.security(r["isin"]))
             r["headline"] = engine.describe(ev)[1]
         except Exception:                                  # noqa: BLE001
             r["headline"] = r["ca_type"]
@@ -177,6 +177,15 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
             return {"warnings": engine.reverse(event_id, reason)}
         except ValueError as exc:
             raise HTTPException(409, str(exc))
+
+    @app.post("/api/events/{event_id}/retry", dependencies=write)
+    def retry(event_id: str):
+        try:
+            return {"status": engine.retry(event_id)}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        except KeyError:
+            raise HTTPException(404, "no such event")
 
     @app.post("/api/events/{event_id}/reapply", dependencies=write)
     def reapply(event_id: str, note: str = Body("re-applied from dashboard", embed=True)):

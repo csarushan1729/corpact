@@ -41,6 +41,7 @@ class Status(str, Enum):
     COMPLETED = "COMPLETED"
     EXCEPTION = "EXCEPTION"                        # conflict / missing data / failed check
     ON_HOLD = "ON_HOLD"                            # undone by a person; stays off until re-applied
+    NOT_HELD = "NOT_HELD"                          # security outside our universe: recorded, nothing to change
     CANCELLED = "CANCELLED"
 
 

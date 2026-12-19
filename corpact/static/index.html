@@ -294,13 +294,14 @@ function situation(e) {  // [group, label, tone]
     case "COMPLETED": return ["done", "Done", "green"];
     case "ON_HOLD": return ["hold", "On hold (undone)", "amber"];
     case "CANCELLED": return ["hold", "Cancelled", "grey"];
+    case "NOT_HELD": return ["notours", "Not in our books", "grey"];
   }
   return ["done", e.status, "grey"];
 }
-const GROUPS = [["you","Needs your decision"],["wait","Waiting for information"],["sched","Scheduled"],["prog","Applied, payment pending"],["done","Done"],["hold","Undone or cancelled"]];
+const GROUPS = [["you","Needs your decision"],["wait","Waiting for information"],["sched","Scheduled"],["prog","Applied, payment pending"],["done","Done"],["hold","Undone or cancelled"],["notours","Not in our books (nothing to do)"]];
 const KIND = {APPLIED:["Applied","green"], ANNOUNCED:["Announced","blue"], PENDING:["Waiting","amber"], EXCEPTION:["Needs you","red"],
   AMENDED:["Corrected","amber"], REVERSED:["Undone","amber"], CANCELLED:["Cancelled","grey"], UNPARSED:["Couldn't read","amber"],
-  SOURCE_DOWN:["Source down","red"], SOURCE_RECOVERED:["Source back","green"], TEST:["Test","blue"]};
+  SOURCE_DOWN:["Source down","red"], SOURCE_RECOVERED:["Source back","green"], TEST:["Test","blue"], NOT_HELD:["Not in our books","grey"]};
 const FILTERS = {all: () => true, you: n => ["EXCEPTION","UNPARSED","SOURCE_DOWN"].includes(n.kind),
   books: n => n.kind === "APPLIED", fix: n => ["AMENDED","REVERSED","CANCELLED"].includes(n.kind)};
 
@@ -356,7 +357,11 @@ function message(n, inSheet=false) {
   if (d.run_id) acts.push(`<button class="linkbtn" onclick="toggleChanges(this, ${n.id})">Show what ${n.kind === "REVERSED" ? "was restored" : "changed"}</button>`);
   acts.push(`<button class="linkbtn" onclick="toggleDetails(this)">Details</button>`);
   const buttons = [];
-  if (n.event_id && n.kind === "EXCEPTION" && n.event_status === "EXCEPTION" && !inSheet) buttons.push(`<button class="btn primary" onclick="openEvent('${n.event_id}')">Decide</button>`);
+  const evNow = EVENTS.find(e => e.event_id === n.event_id);
+  if (n.event_id && n.kind === "EXCEPTION" && n.event_status === "EXCEPTION" && !inSheet) {
+    if (evNow && hasConflict(evNow)) buttons.push(`<button class="btn primary" onclick="openEvent('${n.event_id}')">Decide</button>`);
+    else buttons.push(`<button class="btn" onclick="retryEv('${n.event_id}')">Try again</button>`);
+  }
   let settled = "";
   if (n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)) {
     const ev = EVENTS.find(e => e.event_id === n.event_id) || {status: n.event_status};
@@ -422,7 +427,12 @@ async function openEvent(id, quiet=false) {
       <p style="font-size:13.5px;color:var(--ink2)">Check the company's exchange filing before choosing. Your choice and your note are kept in the audit trail, and you can change it later.</p></div>`;
   } else if (e.status === "EXCEPTION") {
     const fail = d.notifications.slice().reverse().find(n => n.kind === "EXCEPTION");
-    panel = `<div class="state red"><h2>This couldn't be applied</h2><p>${esc(fail ? fail.details.summary : "Processing failed.")}</p><p>Nothing was changed: the attempt was rolled back completely.</p></div>`;
+    const why = fail ? (fail.details.impact || [])[0] || "" : "";
+    const plain = /no closing price/.test(why) ? "There's no closing price for this security before the ex-date, so the price adjustment can't be worked out."
+      : /not in the security master/.test(why) ? "This security isn't in our security master, so there is nothing to update."
+      : why.replace(/^\w+Error: /, "");
+    panel = `<div class="state red"><h2>This couldn't be applied</h2><p>${esc(plain)}</p><p>Nothing was changed: the attempt was rolled back completely. Once the data is fixed, try again.</p>
+      <div class="choices"><button class="btn primary" onclick="retryEv('${e.event_id}')">Try again</button></div></div>`;
   } else if (e.status === "PENDING_CONFIRMATION") {
     const missing = (e.flags.find(f => f.type === "missing") || {}).fields;
     panel = missing
@@ -432,6 +442,8 @@ async function openEvent(id, quiet=false) {
   } else if (e.status === "ON_HOLD") {
     panel = `<div class="state amber"><h2>On hold: you undid this</h2><p>Every change it made was restored${res.note && res.note.trim() ? ` (your note: “${esc(res.note)}”)` : ""}. Nothing will happen until you apply it again.</p>
       <div class="choices"><button class="btn go" onclick="reapplyEv('${e.event_id}')">Apply it again</button></div></div>`;
+  } else if (e.status === "NOT_HELD") {
+    panel = `<div class="state grey"><h2>Not in our books: nothing to do</h2><p>NSE announced this for every holder in the market, but this security isn't in our security master and nobody here holds it or has an order in it. It's kept for reference; if we start holding it, new announcements are processed as usual.</p></div>`;
   } else if (e.status === "CANCELLED") {
     panel = `<div class="state grey"><h2>Cancelled</h2><p>The source withdrew this corporate action.${e.phases_done.length ? "" : " Nothing had been applied."}</p></div>`;
   } else if (e.status === "CONFIRMED" && next) {
@@ -504,7 +516,7 @@ async function openEvent(id, quiet=false) {
     ${d.notices.map(n => `<p class="lead" style="margin:4px 0"><b>${esc(srcName(n.source))}</b> ${esc(n.function)} ${esc(n.received_at)} <span class="code">${esc(n.source_ref)}</span></p>`).join("")}
   </details>`;
 
-  const sec = e.symbol ? `${e.name} (${e.symbol})` : e.isin;
+  const sec = e.symbol && e.name && e.name !== e.symbol ? `${e.name} (${e.symbol})` : (e.symbol || e.isin);
   $("#sheet").innerHTML = `<button class="btn quiet close" onclick="closeSheet()" aria-label="Close">Close</button>
     <h1>${esc(title(e))}</h1><p class="issuer">${esc(sec)}</p>
     <div class="facts"><div><span>What holders get</span>${esc(terms(e))}</div><div><span>Ex-date</span>${day(e.ex_date) || "not yet known"}</div>
@@ -537,6 +549,11 @@ async function reverseEv(id) {
   const r = await api(`/api/events/${encodeURIComponent(id)}/reverse`, {method:"POST", body: JSON.stringify({reason: why.trim() || "no reason given"})});
   toast(r.warnings.length ? `Undone. ${r.warnings.length} item(s) need review` : "Undone. Everything was restored");
   FILTER = "all"; document.querySelectorAll("#seg button").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === "all"));
+  await refresh(); flashNewest();
+}
+async function retryEv(id) {
+  const r = await api(`/api/events/${encodeURIComponent(id)}/retry`, {method:"POST"});
+  toast(r.status === "EXCEPTION" ? "Still can't apply it. See the reason on its page" : r.status === "NOT_HELD" ? "Nothing to do: not in our books" : "Applied");
   await refresh(); flashNewest();
 }
 async function reapplyEv(id) {

@@ -85,8 +85,7 @@ class Engine:
         return Event.from_row(row)
 
     def describe(self, ev: Event) -> tuple[str, str]:
-        sec = self.repo.security(ev.isin) or {}
-        sym = sec.get("symbol") or ev.isin
+        sym = self.display(ev)[1]
         if any(f.get("type") == "conflict" for f in ev.flags):
             return sym, ev.label.lower() + " (conflicting terms)"
         if any(ev.terms.get(k) is None for k in REQUIRED_TERMS[ev.type]):
@@ -97,10 +96,19 @@ class Engine:
             head = ev.label
         return sym, head
 
+    def display(self, ev: Event) -> tuple[str, str]:
+        """(name, ticker) from the security master, else from the source's own notice."""
+        sec = self.repo.security(ev.isin) or {}
+        if sec:
+            return sec.get("name") or sec.get("symbol") or ev.isin, sec.get("symbol") or ev.isin
+        n = self.repo.one("SELECT symbol FROM notices WHERE event_id=? AND symbol IS NOT NULL ORDER BY received_at DESC "
+                          "LIMIT 1", ev.event_id)
+        sym = (n or {}).get("symbol")
+        return (sym or ev.isin), (sym or ev.isin)
+
     def who(self, ev: Event) -> tuple[str, str]:
         """(company, action) in plain words, e.g. ("Reliance Industries Ltd", "bonus 1:1")."""
-        sec = self.repo.security(ev.isin) or {}
-        return sec.get("name") or ev.isin, self.describe(ev)[1]
+        return self.display(ev)[0], self.describe(ev)[1]
 
     def _title(self, ev: Event, suffix: str = "") -> str:
         sym, head = self.describe(ev)
@@ -278,7 +286,9 @@ class Engine:
             co, act = self.who(ev)
             if tr.new_status == Status.CONFIRMED:
                 summ = (f"{source_name(src)} announced {co}'s {act}. It is trusted and will apply automatically on "
-                        f"{self._d(ev.ex_date)}.")
+                        f"{self._d(ev.ex_date)}." if (ev.ex_date or "") > self.today().isoformat() else
+                        f"{source_name(src)} announced {co}'s {act}. It is trusted, and its ex-date "
+                        f"({self._d(ev.ex_date)}) has passed, so it is processed now.")
             elif tr.missing:
                 summ = (f"{source_name(src)} announced a {LABELS[ev.type].lower()} for {co}, without the full terms. "
                         f"Waiting for the details from another source.")
@@ -378,6 +388,9 @@ class Engine:
                         continue
                     if not due or due > as_of:
                         break
+                    if not ev.phases_done and self._outside_universe(ev):
+                        self._mark_not_held(ev)
+                        break
                     res = self.apply_phase(ev, phase, late=due < as_of)
                     results.append(res)
                     if not res.ok:
@@ -386,6 +399,37 @@ class Engine:
             if not only:
                 self._alert_stuck(as_of)
         return results
+
+    def _outside_universe(self, ev: Event) -> bool:
+        """An exchange feed covers every listed security. If this one isn't in our security
+        master, nothing here can reference it (no holdings, orders or prices): nothing to do."""
+        if self.repo.security(ev.isin):
+            return False
+        held = self.repo.one("SELECT (SELECT count(*) FROM positions WHERE isin=?) + "
+                             "(SELECT count(*) FROM orders WHERE isin=? AND status='OPEN') n", ev.isin, ev.isin)["n"]
+        return held == 0
+
+    def _mark_not_held(self, ev: Event) -> None:
+        self.conn.execute("UPDATE events SET status=?, updated_at=? WHERE event_id=?",
+                          (Status.NOT_HELD, now_iso(), ev.event_id))
+        name, sym = self.display(ev)
+        self.notifier.send(Notification(
+            kind="NOT_HELD", severity="info", event_id=ev.event_id, title=self._title(ev, "not in our books"),
+            summary=f"Nothing to do for {name}'s {self.describe(ev)[1]}: it isn't in our security master and nobody "
+                    f"here holds it or has an order in it. Recorded for reference only.",
+            happened=[f"{LABELS[ev.type]} for {name} ({ev.isin}), {self._dates(ev)}."],
+            impact=["No holdings, orders, prices or cash to update."]))
+
+    def retry(self, event_id: str) -> str:
+        """Re-reconcile and try again after a failure (e.g. a missing price was loaded)."""
+        with self.lock:
+            ev = self.event(event_id)
+            if ev.status != Status.EXCEPTION or any(f.get("type") == "conflict" for f in ev.flags):
+                raise ValueError("only a failed corporate action without a disagreement can be retried")
+            self.conn.execute("UPDATE events SET status=? WHERE event_id=?", (Status.CONFIRMED, event_id))
+            self.conn.execute("DELETE FROM kv WHERE k=?", (f"alert:{event_id}:{Status.EXCEPTION.value}",))
+            self.run(only=event_id)
+            return self.event(event_id).status
 
     def _alert_stuck(self, as_of: str) -> None:
         stuck = self.repo.rows("SELECT event_id, status FROM events WHERE status IN (?,?) AND ex_date <= ?",
@@ -474,8 +518,8 @@ class Engine:
             self.notifier.send(Notification(
                 kind="EXCEPTION", severity="critical", event_id=ev.event_id,
                 title=self._title(ev, f"{PHASE_NAME[phase]} FAILED, rolled back"),
-                summary=(f"Couldn't apply {self.who(ev)[0]}'s {self.who(ev)[1]}: {res.error}. Nothing was changed; "
-                         f"fix the data and it will retry."),
+                summary=(f"Couldn't apply {self.who(ev)[0]}'s {self.who(ev)[1]}: "
+                         f"{(res.error or 'unknown error').split(': ', 1)[-1]}. Nothing was changed; fix the data and try again."),
                 happened=[f"{LABELS[ev.type]} for {ev.isin} ({self._dates(ev)})."],
                 impact=[res.error or "unknown error", "Nothing was changed (transaction rolled back)."],
                 checks=res.checks,
