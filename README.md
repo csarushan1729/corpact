@@ -164,24 +164,26 @@ VERIFICATION 5/5 checks passed
 Other kinds: `ANNOUNCED`, `PENDING`, `EXCEPTION` (with **ACTION NEEDED**), `AMENDED`, `REVERSED`, `CANCELLED`,
 `UNPARSED`.
 
-**Event page.** Click any event (or **Open event** on a message). The page starts with a progress timeline
-(Announced → Confirmed → Ex-date → Payment) and a plain-language panel that says what state the event is in, what
-happens next and when, and the one action that matters:
-* **Sources disagree** → "Your decision is needed", with one button per value ("₹24 according to VENDOR_A" /
-  "₹42 according to VENDOR_B").
-* **Scheduled** → a dry-run preview of exactly what will change on the ex-date.
-* **Applied** → "What changed", plus **Undo**.
-* **On hold** → **Re-apply**.
+**The desk (dashboard).** Built for operations people, not engineers:
+* **Corporate actions**, grouped by what they need from you: *Needs your decision, Waiting for information,
+  Scheduled, Applied (payment pending), Done, Undone or cancelled*. Each card says, in words, what holders get and
+  who reported it ("1 new share for every 1 held. Reported by NSE exchange file and Custodian (SWIFT MT564).").
+* **Activity**: every message opens with one plain sentence, e.g. "Applied Reliance Industries Ltd's bonus issue
+  1:1: updated 3 holdings, 2 open orders, the price history and the security master. 5 of 5 checks passed."
+  *Show what changed* opens a **ledger**: each old value struck through, then the new value, by account.
+* **A corporate action's page** reads top to bottom:
+  1. the terms and key dates
+  2. a progress line (Announced → Confirmed → Ex-date → Payment)
+  3. a panel saying what's happening and the one thing to do (decide between disputed values, undo, apply again)
+  4. *What it changed* (or *What it will change*: a dry run against today's books)
+  5. **Where this information came from**: each source, when it reported, what it said, and whether it agrees or
+     was used
+  6. history, with the journal and raw data under *Technical details*
 
-A decision can be changed at any time. Before application the new value is simply used; after application the old
-version is undone and the new one applied automatically. Golden record, notices and journal sit under *Technical
-details*.
-
-**In the dashboard** each message is a card with the same sections plus buttons: **View event**,
-**↩ Undo this corporate action** (on applied events), **↻ Re-apply** (on undone ones) and **Resolve…** (on
-exceptions). Filters: *Fixed*, *Needs attention*, *Amended / undone*. The *Messaging* tab explains the flow, counts
-messages by kind, and manages webhook subscribers (Slack/Teams text or signed JSON), with **Send test** and a
-per-delivery log.
+  A decision can be changed later. If the action was already applied, the old version is undone and the new one
+  applied automatically.
+* **Books**: holdings, open orders, cash, price history (as traded vs adjusted), data-source health, and
+  **Notifications**, where you connect Slack/Teams or any system, send a test and read the delivery log.
 
 ### 5. Undo, and when the information changes after the fix
 

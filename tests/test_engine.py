@@ -157,7 +157,7 @@ def test_change_decision_before_and_after_application(eng):
     eng.resolve(eid, source="VENDOR_B", note="first look")              # 18 Dec: before ex-date
     assert eng.event(eid).status == "CONFIRMED" and eng.event(eid).terms["amount"] == "42"
     msg = eng.repo.one("SELECT details FROM notifications ORDER BY id DESC LIMIT 1")["details"]
-    assert "Nothing changes yet" in msg and "ex-date processing on 2026-12-23" in msg
+    assert "Nothing changes yet" in msg and "runs automatically on 23 Dec 2026" in msg
     eng.resolve(eid, source="VENDOR_A", note="checked filing")          # change of mind, still not applied
     assert eng.event(eid).terms["amount"] == "24"
     assert eng.repo.one("SELECT title FROM notifications ORDER BY id DESC LIMIT 1")["title"].endswith("decision changed")

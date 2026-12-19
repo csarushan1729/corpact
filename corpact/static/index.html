@@ -3,523 +3,643 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>corpact — Corporate Actions Control</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M8 21l6-6 4 4 7-8' stroke='%234fb3ff' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<title>corpact · Corporate actions desk</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2314213D'/%3E%3Cpath d='M9 11h14M9 16h9M9 21h14' stroke='%23F7F8FA' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M19 13l4 6' stroke='%23E0A43A' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&display=swap" rel="stylesheet">
 <style>
 :root{
-  --bg:#0d1117; --panel:#131a23; --panel2:#18212c; --line:#243041; --text:#dce3ea; --muted:#8696a7;
-  --accent:#4fb3ff; --ok:#3fcf8e; --warn:#f2b84b; --bad:#ff6b6b; --violet:#b48cff;
-  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --paper:#F7F8FA; --sheet:#FFFFFF; --ink:#14213D; --ink2:#4A5568; --ink3:#7D8798;
+  --rule:#D9DEE7; --rule2:#ECEFF4; --blue:#1F5FBF; --blue-bg:#EAF1FB;
+  --green:#1B7F5A; --green-bg:#E7F4ED; --amber:#A86A12; --amber-bg:#FBF2E1; --red:#B42318; --red-bg:#FCEBE9;
+  --serif:"Source Serif 4", Georgia, "Times New Roman", serif;
+  --sans:"Public Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-*{box-sizing:border-box} html,body{margin:0;height:100%}
-body{background:var(--bg);color:var(--text);font:14px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif}
-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;row-gap:8px;padding:12px 22px;border-bottom:1px solid var(--line);background:#0f151d;position:sticky;top:0;z-index:5}
-.brand{font-weight:700;letter-spacing:.2px;font-size:16px}.brand span{color:var(--accent)}
-.sub{color:var(--muted);font-size:12px}
-header .sub{white-space:nowrap}
-@media (max-width:1750px){ header .sub{display:none} .counts .chip{font-size:10.5px;padding:2px 7px} }
-.clock{white-space:nowrap;font-family:var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
-.spacer{flex:1}
-button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer;font:inherit;font-size:13px}
-button:hover{border-color:var(--accent)} button.primary{background:#1d4f7a;border-color:#2c6ea6} button.danger:hover{border-color:var(--bad)}
-button:disabled{opacity:.5;cursor:wait}
-main{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(360px,1fr);gap:16px;padding:16px 22px}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.panel h2{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
-.counts{display:flex;gap:6px;flex-wrap:wrap;max-width:520px;justify-content:flex-end}
-.demo-only button,.live-only button{white-space:nowrap}
-.note.flash{animation:flash 2.2s ease-out}
-@keyframes flash{0%{background:#1d3a55}100%{background:transparent}}
-table{width:100%;border-collapse:collapse}
-th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-th{font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.6px;background:var(--panel2)}
-td.num,th.num{text-align:right;font-family:var(--mono)}
-td.nw{white-space:nowrap}
-.win{background:#10301f !important;color:#9ff0c4}
-tr.click{cursor:pointer} tr.click:hover td{background:#16202b}
-.mono{font-family:var(--mono);font-size:12.5px}
-.chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.3px;border:1px solid transparent;white-space:nowrap}
-.s-CONFIRMED{background:#12324a;color:#8fd0ff;border-color:#1f4f73}
-.s-PENDING_CONFIRMATION{background:#2c2614;color:var(--warn);border-color:#5a4718}
-.s-PARTIALLY_APPLIED{background:#1e2440;color:#a8b5ff;border-color:#34407a}
-.s-COMPLETED{background:#10301f;color:var(--ok);border-color:#1d5a39}
-.s-EXCEPTION{background:#3a1717;color:var(--bad);border-color:#6d2727}
-.s-CANCELLED{background:#262a30;color:#a0a8b2;border-color:#3a414b}
-.src{display:inline-block;font-size:10.5px;font-family:var(--mono);padding:1px 6px;border-radius:4px;margin:1px 3px 1px 0;background:#1b2531;color:#9fb3c8;border:1px solid #2a384a}
-.src.t1{color:#cfe8ff;border-color:#2f5a80}
-.feed{max-height:calc(100vh - 150px);overflow:auto}
-.note{border-bottom:1px solid var(--line);padding:12px 14px;border-left:3px solid transparent}
-.note.sev-critical{border-left-color:var(--bad)} .note.sev-warning{border-left-color:var(--warn)} .note.sev-info{border-left-color:#2c6ea6}
-.note.compact{padding:8px 14px}
-.note .t{font-weight:600;display:flex;gap:8px;align-items:baseline}
-.note .t .when{margin-left:auto;color:var(--muted);font-weight:400;font-size:11px;white-space:nowrap}
-.sec{margin-top:8px}
-.sec h5{margin:0 0 3px;font-size:10.5px;letter-spacing:.9px;text-transform:uppercase;color:var(--muted);font-weight:700}
-.sec ul{margin:0;padding-left:16px} .sec li{font-size:12.5px;line-height:1.5;color:#cdd6df}
-.sec .cat{font-size:12px;color:#9fb3c8;margin-top:3px;font-weight:600}
-.sec .more{color:var(--accent);cursor:pointer;font-size:12px;list-style:none;margin-left:-16px}
-.sec ul li.hid{display:none} .sec ul.all li.hid{display:list-item} .sec ul.all li.more{display:none}
-.sec.checks li.ok::marker{content:"✓ ";color:var(--ok)} .sec.checks li.no::marker{content:"✗ ";color:var(--bad)}
-.sec.act li{color:#ffd28a}
-.acts{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
-.acts button{padding:4px 10px;font-size:12px}
-button.undo{border-color:#6d4a17;color:#f5d48e} button.undo:hover{border-color:var(--warn)}
-button.go{border-color:#1d5a39;color:#9ff0c4}
-.feedbar{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--panel2)}
-.feedbar button{border:none;background:none;color:var(--muted);padding:4px 8px;font-size:12px} .feedbar button.on{background:#223044;color:var(--text)}
-.s-ON_HOLD{background:#2c2614;color:var(--warn);border-color:#5a4718}
-.k-TEST{background:#1e2440;color:#a8b5ff} .k-SOURCE_DOWN{background:#3a1717;color:var(--bad)} .k-SOURCE_RECOVERED{background:#10301f;color:var(--ok)}
-.howto{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:14px}
-.howto div{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:12.5px;color:#c3cdd8}
-.howto b{display:block;color:var(--text);margin-bottom:4px;font-size:13px}
-.form{display:flex;gap:8px;padding:0 14px 12px;flex-wrap:wrap;align-items:center}
-.form input{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 9px;font:inherit;min-width:360px}
-.note .k{font-size:10.5px;font-weight:700;letter-spacing:.6px;padding:1px 6px;border-radius:4px}
-.k-APPLIED{background:#10301f;color:var(--ok)} .k-EXCEPTION{background:#3a1717;color:var(--bad)}
-.k-AMENDED,.k-REVERSED{background:#2c2614;color:var(--warn)} .k-ANNOUNCED{background:#12324a;color:#8fd0ff}
-.k-PENDING,.k-UNPARSED,.k-CANCELLED{background:#262a30;color:#c4ccd6}
-.note .meta{color:var(--muted);font-size:11.5px;margin-top:2px}
-.note pre{white-space:pre-wrap;margin:8px 0 0;font:12px/1.5 var(--mono);color:#c3cdd8;background:#0f151d;border:1px solid var(--line);border-radius:8px;padding:10px;display:none}
-.note.open pre{display:block}
-.tabs{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel2)}
-.tabs button{border:none;background:none;color:var(--muted)} .tabs button.on{color:var(--text);background:#223044}
-.wide{grid-column:1/-1}
-.scroll{max-height:440px;overflow:auto}
-.chartbox{padding:12px 14px}
-select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit}
-.legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin:8px 0}
-.legend i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
-/* drawer */
-.drawer{position:fixed;inset:0;background:rgba(3,6,10,.6);display:none;z-index:20}
-.drawer.open{display:block}
-.drawer .body{position:absolute;right:0;top:0;bottom:0;width:min(940px,96vw);background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:20px 24px}
-.drawer h3{margin:0 0 4px;font-size:18px}
-.drawer h4{margin:22px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:1px;color:var(--muted)}
-.grid2{display:grid;grid-template-columns:160px 1fr;gap:4px 14px;font-size:13px}
-.grid2 div:nth-child(odd){color:var(--muted)}
-.conflict{background:#3a1717 !important;color:#ffb3b3}
-.agree{color:var(--ok)}
-.flag{padding:8px 10px;border-radius:8px;margin:6px 0;font-size:12.5px}
-.flag.warning{background:#2c2614;color:#f5d48e}.flag.conflict{background:#3a1717;color:#ffb3b3}.flag.missing{background:#262a30}
-.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
-.rev td{text-decoration:line-through;color:#6f7b88}
-.empty{padding:26px;color:var(--muted);text-align:center}
-.live-only{display:none} body.live .live-only{display:inline} body.live .demo-only{display:none}
-#mode.live{background:#10301f;color:var(--ok);border-color:#1d5a39} #mode.demo{background:#262a30;color:#c4ccd6}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px} .dot.up{background:var(--ok)} .dot.down{background:var(--bad)}
-.state{border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:14px 0 10px;background:var(--panel2)}
-.state h3{margin:0 0 6px;font-size:16px} .state p{margin:4px 0;font-size:13.5px;line-height:1.55;color:#d3dbe3}
-.state.bad{border-color:#6d2727;background:#2a1414} .state.warn{border-color:#5a4718;background:#241e10} .state.ok{border-color:#1d5a39;background:#0f241a}
-.picks{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
-.pick{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 14px;border-radius:10px;min-width:170px;background:#16202b;border:1px solid #2f4a66}
-.pick b{font-size:16px} .pick span{font-size:12px;color:var(--muted)} .pick:hover{border-color:var(--accent);background:#1b2a3a}
-.pick.go{border-color:#1d5a39} .pick.undo{border-color:#6d4a17}
-.decision{border:1px dashed var(--line);border-radius:10px;padding:10px 14px;margin:0 0 10px;font-size:13px}
-.decision summary{cursor:pointer;color:var(--accent);margin-top:6px}
-.steps{display:flex;gap:0;margin:16px 0 4px}
-.step{flex:1;display:flex;flex-direction:column;align-items:center;text-align:center;position:relative;color:var(--muted);font-size:12px}
-.step:not(:last-child)::after{content:"";position:absolute;top:13px;left:calc(50% + 16px);right:calc(-50% + 16px);height:2px;background:var(--line)}
-.step.done:not(:last-child)::after{background:#1d5a39}
-.step i{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-style:normal;font-weight:700;border:2px solid var(--line);background:var(--panel);margin-bottom:4px}
-.step.done i{background:#10301f;border-color:var(--ok);color:var(--ok)} .step.cur i{border-color:var(--accent);color:var(--accent)}
-.step.done b,.step.cur b{color:var(--text)} .step.held i{opacity:.5}
-.changed{border:1px solid var(--line);border-radius:10px;padding:8px 14px;background:var(--panel2)} .changed ul,.preview ul{margin:2px 0 6px;padding-left:18px;font-size:12.5px}
-.changed .cat,.preview .cat{font-size:12px;color:#9fb3c8;font-weight:600;margin-top:6px}
-.preview{margin-top:10px;padding:10px 12px;border-radius:8px;background:#0d1a14;border:1px solid #1d5a39;font-size:13px}
-.bad-text{color:#ffb3b3}
-.settled{margin-top:8px;font-size:12px;color:var(--ok)}
-details.tech{margin-top:18px;border-top:1px solid var(--line);padding-top:10px} details.tech summary{cursor:pointer;color:var(--muted);font-size:13px}
-.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2a3a;border:1px solid var(--line);padding:9px 14px;border-radius:8px;display:none;z-index:30}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--paper);color:var(--ink);font:15px/1.5 var(--sans);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button{font:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:4px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+a{color:var(--blue)}
+
+/* ---------- header */
+.top{display:flex;align-items:center;gap:24px;padding:14px 32px;background:var(--sheet);border-bottom:1px solid var(--rule);position:sticky;top:0;z-index:5}
+.mark{font:700 22px/1 var(--serif);letter-spacing:-.2px}
+.mark small{display:block;font:500 12.5px/1.4 var(--sans);color:var(--ink3);letter-spacing:0;margin-top:3px}
+.mode{font-size:13px;color:var(--ink2);display:flex;align-items:center;gap:7px;padding:5px 10px;border:1px solid var(--rule);border-radius:20px}
+.mode i{width:8px;height:8px;border-radius:50%;background:var(--ink3)} body.live .mode i{background:var(--green);box-shadow:0 0 0 3px var(--green-bg)}
+.today{margin-left:auto;text-align:right;font-size:13px;color:var(--ink3);line-height:1.3}
+.today b{display:block;font:600 17px/1.2 var(--serif);color:var(--ink)}
+.btn{border:1px solid var(--rule);background:var(--sheet);color:var(--ink);border-radius:8px;padding:8px 14px;font-weight:600;font-size:14px;white-space:nowrap}
+.btn:hover{border-color:var(--ink3)}
+.btn.primary{background:var(--ink);border-color:var(--ink);color:#fff} .btn.primary:hover{background:#23345C}
+.btn.quiet{border-color:transparent;background:none;color:var(--ink2);font-weight:500}
+.btn.danger{color:var(--red)} .btn.go{color:var(--green);border-color:#B9DCC9} .btn.undo{color:var(--amber);border-color:#E9D2A6}
+.btn:disabled{opacity:.5;cursor:progress}
+.live-only{display:none} body.live .live-only{display:inline-flex} body.live .demo-only{display:none}
+.actions-top{display:flex;gap:8px}
+
+/* ---------- layout */
+main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:28px;padding:28px 32px 8px;max-width:1500px;margin:0 auto}
+@media (max-width:1100px){main{grid-template-columns:1fr}.top{flex-wrap:wrap}}
+h2{font:600 24px/1.2 var(--serif);margin:0 0 4px;letter-spacing:-.2px}
+.lead{color:var(--ink2);font-size:14px;margin:0 0 16px}
+
+/* ---------- corporate action list */
+.group{margin-bottom:22px}
+.group h3{font:600 14px/1.3 var(--sans);color:var(--ink2);margin:0 0 6px;display:flex;gap:8px;align-items:baseline}
+.group h3 span{color:var(--ink3);font-weight:500}
+.ca{display:grid;grid-template-columns:1fr auto;gap:2px 16px;width:100%;text-align:left;background:var(--sheet);border:1px solid var(--rule);border-left:4px solid var(--rule);
+  border-radius:8px;padding:12px 16px;margin-bottom:8px;color:inherit}
+.ca:hover{border-color:var(--ink3);border-left-color:inherit}
+.ca .co{font-weight:600;font-size:15px}
+.ca .what{font:600 17px/1.3 var(--serif)}
+.ca .from{font-size:13px;color:var(--ink3);grid-column:1/-1}
+.ca .st{text-align:right;font-size:13.5px;font-weight:600;white-space:nowrap}
+.ca .when{text-align:right;font-size:13px;color:var(--ink2);white-space:nowrap}
+.t-red{color:var(--red)} .t-amber{color:var(--amber)} .t-blue{color:var(--blue)} .t-green{color:var(--green)} .t-grey{color:var(--ink3)}
+.b-red{border-left-color:var(--red)!important} .b-amber{border-left-color:#D9A441!important} .b-blue{border-left-color:var(--blue)!important}
+.b-green{border-left-color:var(--green)!important} .b-grey{border-left-color:var(--rule)!important}
+.empty{padding:28px;border:1px dashed var(--rule);border-radius:8px;color:var(--ink2);text-align:center;background:var(--sheet)}
+
+/* ---------- activity */
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden;margin-bottom:14px;background:var(--sheet)}
+.seg button{border:0;background:none;padding:7px 12px;font-size:13.5px;color:var(--ink2)}
+.seg button+button{border-left:1px solid var(--rule)}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+.feed{max-height:calc(100vh - 230px);overflow:auto;padding-right:4px}
+.msg{background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:14px 16px;margin-bottom:10px}
+.msg.flash{animation:flash 2s ease-out} @keyframes flash{from{box-shadow:0 0 0 3px var(--blue-bg);border-color:var(--blue)}to{box-shadow:none}}
+.msg .head{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--ink3)}
+.msg .kind{font-weight:600;display:flex;align-items:center;gap:6px}
+.msg .kind i{width:8px;height:8px;border-radius:50%;background:currentColor}
+.msg .head time{margin-left:auto}
+.msg p.sum{margin:6px 0 0;font-size:15px;line-height:1.5;color:var(--ink)}
+.msg .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
+.msg .settled{font-size:13px;color:var(--green);margin-top:8px}
+.msg .more{margin-top:10px;border-top:1px solid var(--rule2);padding-top:10px}
+.msg dl{margin:0;font-size:13.5px} .msg dt{color:var(--ink3);font-size:12.5px;margin-top:8px} .msg dd{margin:2px 0 0}
+.msg dd ul{margin:0;padding-left:18px}
+.linkbtn{border:0;background:none;color:var(--blue);padding:0;font-size:13.5px;font-weight:600}
+.linkbtn:hover{text-decoration:underline}
+
+/* ---------- ledger (the signature device) */
+.ledger{width:100%;border-collapse:collapse;font-size:13.5px;margin:4px 0 2px}
+.ledger caption{text-align:left;font:600 13.5px/1.3 var(--sans);color:var(--ink2);padding:10px 0 4px}
+.ledger th{text-align:left;font-weight:500;color:var(--ink3);font-size:12.5px;padding:4px 8px;border-bottom:1px solid var(--rule)}
+.ledger td{padding:6px 8px;border-bottom:1px solid var(--rule2);vertical-align:top}
+.ledger td.chg{white-space:nowrap}
+.ledger s{color:var(--ink3);text-decoration-color:var(--red);text-decoration-thickness:1.5px}
+.ledger .arr{color:var(--ink3);margin:0 6px}
+.ledger b{font-weight:700}
+.ledger .note{display:block;color:var(--ink3);font-size:12.5px;white-space:normal}
+.ledger tr.more td{color:var(--ink3);font-size:12.5px;border-bottom:0}
+
+/* ---------- books */
+.books{max-width:1500px;margin:12px auto 40px;padding:0 32px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--rule);margin-bottom:0}
+.tabs button{border:0;background:none;padding:10px 14px;font-size:14.5px;color:var(--ink2);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--ink);font-weight:600}
+.panel{background:var(--sheet);border:1px solid var(--rule);border-top:0;border-radius:0 0 8px 8px;padding:16px 20px;overflow:auto;max-height:560px}
+table.grid{width:100%;border-collapse:collapse;font-size:14px}
+table.grid th{text-align:left;font-weight:500;font-size:12.5px;color:var(--ink3);padding:6px 10px;border-bottom:1px solid var(--rule);position:sticky;top:-16px;background:var(--sheet)}
+table.grid td{padding:8px 10px;border-bottom:1px solid var(--rule2)}
+table.grid .num{text-align:right} table.grid th.num{text-align:right}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:10px;background:var(--rule2);color:var(--ink2)}
+.tag.green{background:var(--green-bg);color:var(--green)} .tag.red{background:var(--red-bg);color:var(--red)} .tag.amber{background:var(--amber-bg);color:var(--amber)}
+.field{border:1px solid var(--rule);border-radius:8px;padding:8px 10px;font:inherit;font-size:14px;background:var(--sheet);color:var(--ink)}
+.explain{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:4px 0 18px}
+.explain div{border-left:3px solid var(--rule);padding:2px 0 2px 12px;font-size:14px;color:var(--ink2)}
+.explain b{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
+
+/* ---------- event sheet */
+.scrim{position:fixed;inset:0;background:rgba(20,33,61,.28);display:none;z-index:20}
+.scrim.open{display:block}
+.sheet{position:absolute;right:0;top:0;bottom:0;width:min(940px,100vw);background:var(--sheet);overflow:auto;padding:28px 36px 48px;border-left:1px solid var(--rule)}
+.sheet .close{position:absolute;top:18px;right:22px}
+.sheet h1{font:700 32px/1.15 var(--serif);margin:0 0 6px;letter-spacing:-.4px;max-width:720px}
+.sheet .issuer{font-size:16px;color:var(--ink2);margin:0 0 18px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 20px;padding:14px 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);margin-bottom:22px}
+.facts div{font-size:14px} .facts span{display:block;color:var(--ink3);font-size:12.5px}
+.steps{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;margin:0 0 22px;padding:0;list-style:none;counter-reset:s}
+.steps li{position:relative;padding-top:30px;font-size:13.5px;color:var(--ink3)}
+.steps li::before{counter-increment:s;content:counter(s);position:absolute;top:0;left:0;width:24px;height:24px;border-radius:50%;border:2px solid var(--rule);background:var(--sheet);
+  display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--ink3);z-index:1}
+.steps li::after{content:"";position:absolute;top:11px;left:24px;right:0;height:2px;background:var(--rule)}
+.steps li:last-child::after{display:none}
+.steps li.done::before{content:"✓";background:var(--green);border-color:var(--green);color:#fff}
+.steps li.done::after{background:var(--green)}
+.steps li.cur::before{border-color:var(--blue);color:var(--blue)}
+.steps li b{display:block;color:var(--ink);font-weight:600}
+.state{border-radius:10px;padding:18px 20px;margin-bottom:18px;border:1px solid}
+.state h2{font-size:21px;margin-bottom:6px}
+.state p{margin:4px 0;font-size:15px;color:var(--ink)}
+.state.red{background:var(--red-bg);border-color:#F2C4BE} .state.amber{background:var(--amber-bg);border-color:#EFD9AE}
+.state.green{background:var(--green-bg);border-color:#BFE0CE} .state.blue{background:var(--blue-bg);border-color:#C6D8F2} .state.grey{background:var(--paper);border-color:var(--rule)}
+.choices{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0 6px}
+.choice{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:2px;min-width:200px;padding:12px 16px;border:1px solid var(--rule);border-radius:10px;background:var(--sheet);color:var(--ink)}
+.choice:hover{border-color:var(--ink)}
+.choice b{font:700 22px/1.2 var(--serif)} .choice span{font-size:13px;color:var(--ink2)}
+.decision{font-size:14.5px;padding:12px 16px;border:1px solid var(--rule);border-radius:10px;margin:-6px 0 18px}
+.decision details{margin-top:6px} .decision summary{color:var(--blue);cursor:pointer;font-weight:600;font-size:14px}
+.sheet h2.sec{font-size:20px;margin:26px 0 6px}
+.prov{list-style:none;padding:0;margin:8px 0 0}
+.prov li{display:grid;grid-template-columns:200px 1fr auto;gap:4px 16px;padding:12px 0;border-bottom:1px solid var(--rule2);font-size:14px}
+.prov .src b{display:block} .prov .src span{color:var(--ink3);font-size:13px}
+.prov .said{color:var(--ink)} .prov .verdict{font-size:13.5px;font-weight:600;white-space:nowrap}
+.final{margin:12px 0 0;padding:10px 14px;background:var(--paper);border-radius:8px;font-size:14.5px}
+.timeline{list-style:none;padding:0;margin:8px 0 0}
+.timeline li{display:grid;grid-template-columns:130px 1fr;gap:12px;padding:9px 0;border-bottom:1px solid var(--rule2);font-size:14px}
+.timeline time{color:var(--ink3);font-size:13px}
+.tech{margin-top:30px;border-top:1px solid var(--rule);padding-top:12px}
+.tech summary{cursor:pointer;color:var(--ink2);font-weight:600;font-size:14px}
+.tech table{font-size:12.5px}
+.tech .code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.struck td{color:var(--ink3);text-decoration:line-through}
+
+/* ---------- modal + toast */
+.modal{position:fixed;inset:0;background:rgba(20,33,61,.35);display:none;align-items:center;justify-content:center;z-index:40}
+.modal.open{display:flex}
+.modal .box{background:var(--sheet);border-radius:12px;padding:24px 26px;width:min(520px,92vw);box-shadow:0 20px 60px rgba(20,33,61,.25)}
+.modal h2{font-size:21px;margin-bottom:8px} .modal p{color:var(--ink2);margin:6px 0 14px;font-size:14.5px}
+.modal textarea,.modal input{width:100%;border:1px solid var(--rule);border-radius:8px;padding:9px 11px;font:inherit;font-size:14px;margin-bottom:14px;color:var(--ink)}
+.modal .btns{display:flex;justify-content:flex-end;gap:8px}
+.toast{position:fixed;left:32px;bottom:24px;background:var(--ink);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;display:none;z-index:50;max-width:520px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 </style>
 </head>
 <body>
-<header>
-  <div>
-    <div class="brand">corp<span>act</span> · Corporate Actions Control</div>
-    <div class="sub">ingest → reconcile → apply → verify → notify · every change journaled &amp; reversible</div>
+<header class="top">
+  <div class="mark">corpact<small>Corporate actions desk</small></div>
+  <div class="mode" id="mode"><i></i><span>Demo week</span></div>
+  <div class="today"><span id="todayLabel">Today</span><b id="today">—</b></div>
+  <div class="actions-top">
+    <button class="btn primary demo-only" id="bToday">Run today</button>
+    <button class="btn demo-only" id="bNext">Next business day</button>
+    <button class="btn quiet demo-only" id="bReset">Reset demo</button>
+    <button class="btn primary live-only" id="bPoll">Check NSE now</button>
   </div>
-  <div class="spacer"></div>
-  <div class="counts" id="counts"></div>
-  <span class="chip" id="mode"></span>
-  <div class="clock" id="clock">—</div>
-  <span class="demo-only"><button id="bToday" class="primary" title="Ingest + process the current day">Process today</button>
-  <button id="bNext" class="primary" title="Advance to the next business day">Next business day ▸</button>
-  <button id="bReset" class="danger">Reset</button></span>
-  <span class="live-only"><button id="bPoll" class="primary" title="Call the NSE API now">Poll NSE now</button></span>
 </header>
 
 <main>
-  <section class="panel">
-    <h2>Corporate action events <span class="sub" style="text-transform:none;letter-spacing:0">click a row for golden record, source comparison and journal</span></h2>
-    <div class="scroll" style="max-height:none">
-      <table><thead><tr><th>Event</th><th>Security</th><th>Action</th><th>Dates</th><th>Sources</th><th>Status</th></tr></thead>
-      <tbody id="events"></tbody></table>
-    </div>
+  <section aria-labelledby="h-ca">
+    <h2 id="h-ca">Corporate actions</h2>
+    <p class="lead">Grouped by what they need from you. Open one to see where the information came from and what it changed.</p>
+    <div id="list"></div>
   </section>
-
-  <section class="panel">
-    <h2>Messages <span class="sub" style="text-transform:none;letter-spacing:0">every corporate action reports: what happened · impact · what I fixed · checks · action needed</span></h2>
-    <div class="feedbar" id="feedbar">
-      <button data-f="all" class="on">All</button><button data-f="fixed">Fixed</button>
-      <button data-f="attention">Needs attention</button><button data-f="changes">Amended / undone</button>
+  <section aria-labelledby="h-act">
+    <h2 id="h-act">Activity</h2>
+    <p class="lead">Every step the system takes, in plain words. Open a message to see exactly what changed.</p>
+    <div class="seg" role="group" aria-label="Filter activity" id="seg">
+      <button data-f="all" aria-pressed="true">Everything</button>
+      <button data-f="you" aria-pressed="false">Needs you</button>
+      <button data-f="books" aria-pressed="false">Changes to the books</button>
+      <button data-f="fix" aria-pressed="false">Corrections and undo</button>
     </div>
-    <div class="feed" id="feed"></div>
-  </section>
-
-  <section class="panel wide">
-    <div class="tabs" id="tabs">
-      <button data-t="positions" class="on">Positions</button><button data-t="orders">Open orders</button>
-      <button data-t="cash">Cash &amp; entitlements</button><button data-t="prices">Price history (raw vs adjusted)</button>
-      <button data-t="securities">Security master</button><button data-t="sources">Sources &amp; health</button><button data-t="messaging">Messaging</button>
-    </div>
-    <div id="tabbody"></div>
+    <div class="feed" id="feed" aria-live="polite"></div>
   </section>
 </main>
 
-<div class="drawer" id="drawer"><div class="body" id="dbody"></div></div>
-<div class="toast" id="toast"></div>
+<section class="books" aria-label="Books">
+  <div class="tabs" role="tablist" id="tabs">
+    <button role="tab" data-t="holdings" aria-selected="true">Holdings</button>
+    <button role="tab" data-t="orders" aria-selected="false">Open orders</button>
+    <button role="tab" data-t="cash" aria-selected="false">Cash</button>
+    <button role="tab" data-t="prices" aria-selected="false">Price history</button>
+    <button role="tab" data-t="sources" aria-selected="false">Data sources</button>
+    <button role="tab" data-t="notify" aria-selected="false">Notifications</button>
+  </div>
+  <div class="panel" id="panel"></div>
+</section>
+
+<div class="scrim" id="scrim"><article class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Corporate action"></article></div>
+<div class="modal" id="modal" role="dialog" aria-modal="true"><div class="box" id="modalBox"></div></div>
+<div class="toast" id="toast" role="status"></div>
 
 <script>
+// ===================================================================== helpers
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const num = (x, d=0) => x == null ? "" : Number(x).toLocaleString("en-IN", {minimumFractionDigits:d, maximumFractionDigits:d});
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num = (x, d=0) => x == null || x === "" ? "" : Number(x).toLocaleString("en-IN", {minimumFractionDigits:d, maximumFractionDigits:d});
 const inr = x => "₹" + num(x, 2);
-let TAB = "positions", PRICE_ISIN = null;
-const TIER1 = new Set(["NSE", "CUSTODIAN_MT564"]);
+const day = iso => iso ? new Date(iso + "T00:00:00").toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"}) : "";
+const shortDay = iso => iso ? new Date(iso + "T00:00:00").toLocaleDateString("en-GB", {day:"numeric", month:"short"}) : "";
+const stamp = at => at ? new Date(at).toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"}) : "";
+// messages carry the business date they happened on (simulated in the demo) plus the real time
+const msgStamp = n => { const bd = (n.details && n.details.meta || {}).business_date; const t = n.at ? new Date(n.at).toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"}) : "";
+  return bd ? `${shortDay(bd)}, ${t}` : stamp(n.at); };
+let SRC = {}, STATE = {}, EVENTS = [], NOTES = [], FILTER = "all", TAB = "holdings", PRICE_ISIN = null, OPEN = null;
+const srcName = s => SRC[s] || s;
 
+function toast(m){ const t = $("#toast"); t.textContent = m; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 4000); }
 function getKey(){ try { return localStorage.getItem("corpact_key") || ""; } catch (e) { return ""; } }
 async function api(path, opts={}, retried=false) {
   const headers = {"content-type":"application/json"}; const k = getKey(); if (k) headers["X-API-Key"] = k;
   const r = await fetch(path, {headers, ...opts});
-  if (r.status === 401 && !retried) {         // write endpoints are protected when CORPACT_API_KEY is set
-    const key = prompt("This instance requires an API key for changes (X-API-Key):");
+  if (r.status === 401 && !retried) {
+    const key = await ask({title:"Access key needed", text:"This instance only lets people with the access key make changes. Paste the key (it is kept in this browser).", input:"Access key", ok:"Continue"});
     if (key) { try { localStorage.setItem("corpact_key", key); } catch (e) {} return api(path, opts, true); }
   }
-  if (!r.ok) { const t = await r.text(); toast("Error: " + t); throw new Error(t); }
+  if (!r.ok) { let t = await r.text(); try { t = JSON.parse(t).detail || t; } catch (e) {} toast(t); throw new Error(t); }
   return r.json();
 }
-function toast(m){ const t=$("#toast"); t.textContent=m; t.style.display="block"; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display="none",3500); }
+// small modal replacing browser confirm/prompt
+function ask({title, text="", input=null, value="", ok="Confirm", tone="primary", cancel="Cancel"}) {
+  return new Promise(res => {
+    $("#modalBox").innerHTML = `<h2>${esc(title)}</h2>${text ? `<p>${text}</p>` : ""}
+      ${input ? `<label class="sr" for="mIn">${esc(input)}</label><textarea id="mIn" rows="2" placeholder="${esc(input)}">${esc(value)}</textarea>` : ""}
+      <div class="btns">${cancel ? `<button class="btn quiet" id="mNo">${esc(cancel)}</button>` : ""}<button class="btn ${tone}" id="mOk">${esc(ok)}</button></div>`;
+    $("#modal").classList.add("open");
+    const done = v => { $("#modal").classList.remove("open"); res(v); };
+    $("#mOk").onclick = () => done(input ? ($("#mIn").value.trim() || " ") : true);
+    if ($("#mNo")) $("#mNo").onclick = () => done(null);
+    ($("#mIn") || $("#mOk")).focus();
+  });
+}
 
+// ===================================================================== words
+const TYPE = {CASH_DIVIDEND:"Dividend", STOCK_DIVIDEND:"Stock dividend", BONUS_ISSUE:"Bonus issue", STOCK_SPLIT:"Stock split",
+  REVERSE_SPLIT:"Share consolidation", RIGHTS_ISSUE:"Rights issue", SPIN_OFF:"Demerger", MERGER:"Merger", SYMBOL_CHANGE:"Ticker change", DELISTING:"Delisting"};
+const hasConflict = e => (e.flags || []).some(f => f.type === "conflict");
+function disputed(e) {   // {field: [values…]} for fields the sources disagree on
+  const out = {}; (e.flags || []).filter(f => f.type === "conflict").forEach(f => out[f.field] = [...new Set(Object.values(f.values))]); return out;
+}
+function terms(e) {
+  const t = e.terms || {}, n = t.ratio_new, o = t.ratio_old, dis = disputed(e);
+  if (dis.amount) return `amount in dispute: ${dis.amount.map(v => "₹" + num(v, 2)).join(" or ")} per share`;
+  if (dis.ratio_new || dis.ratio_old) return "ratio in dispute between sources";
+  switch (e.ca_type) {
+    case "CASH_DIVIDEND": return t.amount ? `₹${num(t.amount, 2)} per share${t.special ? " (special)" : ""}` : "amount not yet known";
+    case "BONUS_ISSUE": case "STOCK_DIVIDEND": return n ? `${n} new share${n>1?"s":""} for every ${o} held` : "ratio not yet known";
+    case "STOCK_SPLIT": return n ? `every ${o} share${o>1?"s":""} become${o>1?"":"s"} ${n}` : "ratio not yet known";
+    case "REVERSE_SPLIT": return n ? `every ${o} shares become ${n}` : "ratio not yet known";
+    case "RIGHTS_ISSUE": return n ? `right to buy ${n} for every ${o} held, at ₹${num(t.subscription_price, 2)}` : "terms not yet known";
+    case "SPIN_OFF": return n ? `${n} ${t.new_symbol || "new"} share for every ${o} held` : "terms not yet known";
+    case "MERGER": return n ? `${n} new shares for every ${o} held${Number(t.cash_per_share) ? ` plus ₹${t.cash_per_share} cash` : ""}` : "terms not yet known";
+    case "SYMBOL_CHANGE": return t.new_symbol ? `ticker becomes ${t.new_symbol}` : "new ticker not yet known";
+    case "DELISTING": return "removed from the exchange";
+  }
+  return "";
+}
+const title = e => hasConflict(e) ? `${TYPE[e.ca_type] || e.ca_type}, terms disputed` : `${TYPE[e.ca_type] || e.ca_type}${["CASH_DIVIDEND","BONUS_ISSUE","STOCK_SPLIT","REVERSE_SPLIT","RIGHTS_ISSUE"].includes(e.ca_type) && e.terms && (e.terms.amount || e.terms.ratio_new) ? " " + (e.ca_type === "CASH_DIVIDEND" ? `₹${num(e.terms.amount, 2)}` : `${e.terms.ratio_new}:${e.terms.ratio_old}`) : ""}`;
+function situation(e) {  // [group, label, tone]
+  const pay = e.pay_date && e.pay_date !== e.ex_date;
+  switch (e.status) {
+    case "EXCEPTION": return hasConflict(e) ? ["you", "Needs your decision", "red"] : ["you", "Couldn't apply", "red"];
+    case "PENDING_CONFIRMATION": return ["wait", (e.flags||[]).some(f=>f.type==="missing") ? "Waiting for details" : "Waiting for confirmation", "amber"];
+    case "CONFIRMED": return ["sched", `Applies ${shortDay(e.ex_date)}`, "blue"];
+    case "PARTIALLY_APPLIED": return ["prog", pay ? `Applied, payment ${shortDay(e.pay_date)}` : "Applied", "green"];
+    case "COMPLETED": return ["done", "Done", "green"];
+    case "ON_HOLD": return ["hold", "On hold (undone)", "amber"];
+    case "CANCELLED": return ["hold", "Cancelled", "grey"];
+  }
+  return ["done", e.status, "grey"];
+}
+const GROUPS = [["you","Needs your decision"],["wait","Waiting for information"],["sched","Scheduled"],["prog","Applied, payment pending"],["done","Done"],["hold","Undone or cancelled"]];
+const KIND = {APPLIED:["Applied","green"], ANNOUNCED:["Announced","blue"], PENDING:["Waiting","amber"], EXCEPTION:["Needs you","red"],
+  AMENDED:["Corrected","amber"], REVERSED:["Undone","amber"], CANCELLED:["Cancelled","grey"], UNPARSED:["Couldn't read","amber"],
+  SOURCE_DOWN:["Source down","red"], SOURCE_RECOVERED:["Source back","green"], TEST:["Test","blue"]};
+const FILTERS = {all: () => true, you: n => ["EXCEPTION","UNPARSED","SOURCE_DOWN"].includes(n.kind),
+  books: n => n.kind === "APPLIED", fix: n => ["AMENDED","REVERSED","CANCELLED"].includes(n.kind)};
+
+// ===================================================================== ledger component
+function ledger(data, emptyText="No changes.") {
+  if (!data || !data.groups || !data.groups.length) return `<p class="lead" style="margin:6px 0">${emptyText}</p>`;
+  return data.groups.map(g => {
+    const showAcct = g.rows.some(r => r.account);
+    return `<table class="ledger"><caption>${esc(g.group)}</caption>
+      <thead><tr>${showAcct ? "<th>Account</th>" : ""}<th>${g.group === "Open orders" ? "Order" : "Security"}</th><th>What</th><th>Change</th></tr></thead><tbody>
+      ${g.rows.map(r => `<tr>${showAcct ? `<td>${esc(r.account)}</td>` : ""}<td>${esc(r.item)}</td><td>${esc(r.field)}</td>
+        <td class="chg">${r.before && r.before !== "—" ? `<s>${esc(r.before)}</s><span class="arr" aria-label="changed to">→</span>` : ""}<b>${esc(r.after)}</b>${r.note ? `<span class="note">${esc(r.note)}</span>` : ""}</td></tr>`).join("")}
+      ${g.more ? `<tr class="more"><td colspan="4">and ${num(g.more)} more, all recorded in the journal</td></tr>` : ""}
+      </tbody></table>`;
+  }).join("");
+}
+
+// ===================================================================== main refresh
 async function refresh() {
   const [st, evs, notes] = await Promise.all([api("/api/state"), api("/api/events"), api("/api/notifications")]);
+  STATE = st; SRC = st.source_names || {}; EVENTS = evs; NOTES = notes;
   document.body.classList.toggle("live", st.mode === "live");
-  $("#mode").className = "chip " + st.mode;
-  $("#mode").textContent = st.mode === "live" ? "● LIVE · NSE" : "DEMO · synthetic week";
-  const d = new Date(st.clock + "T00:00:00");
-  $("#clock").textContent = "📅 " + d.toLocaleDateString("en-GB", {weekday:"short", day:"2-digit", month:"short", year:"numeric"});
-  $("#counts").innerHTML = Object.entries(st.counts).map(([k,v]) => `<span class="chip s-${k}">${k.replace("_"," ").toLowerCase()} ${v}</span>`).join("");
-  $("#events").innerHTML = evs.length ? evs.map(e => `
-    <tr class="click" onclick="openEvent('${e.event_id}')">
-      <td class="mono" style="font-size:11.5px">${esc(e.event_id)}<div class="sub">v${e.version}</div></td>
-      <td><b>${esc(e.symbol)}</b><div class="sub">${esc(e.isin)}</div></td>
-      <td>${esc(e.headline)}<div class="sub">${esc(e.ca_type.replace(/_/g," ").toLowerCase())}</div></td>
-      <td class="mono nw">ex ${esc(e.ex_date||"?")}${e.pay_date?`<div class="sub">pay ${esc(e.pay_date)}</div>`:""}</td>
-      <td>${e.sources.map(s=>`<span class="src ${TIER1.has(s)?"t1":""}">${esc(s)}</span>`).join("")}</td>
-      <td><span class="chip s-${e.status}">${esc(e.status.replace("_"," "))}</span>
-          ${e.phases_done.length?`<div class="sub">done: ${e.phases_done.join(", ")}</div>`:""}</td>
-    </tr>`).join("") : `<tr><td colspan="6" class="empty">No events yet. Press <b>${document.body.classList.contains("live") ? "Poll NSE now" : "Process today"}</b> to poll the sources.</td></tr>`;
-  NOTES = notes;
-  renderFeed();
-  await renderTab();
+  $("#mode span").textContent = st.mode === "live" ? "Live: NSE data" : "Demo week (sample data)";
+  $("#todayLabel").textContent = st.mode === "live" ? "Today in India" : "Simulated date";
+  $("#today").textContent = new Date(st.clock + "T00:00:00").toLocaleDateString("en-GB", {weekday:"short", day:"numeric", month:"short", year:"numeric"});
+  renderList(); renderFeed(); await renderTab();
+  if (OPEN) openEvent(OPEN, true);
 }
 
-let NOTES = [], FEED = "all";
-const ATTN = new Set(["EXCEPTION","PENDING","UNPARSED","SOURCE_DOWN"]);
-const CHG = new Set(["AMENDED","REVERSED","CANCELLED"]);
-function feedFilter(n){ return FEED==="all" || (FEED==="fixed" && n.kind==="APPLIED") ||
-  (FEED==="attention" && ATTN.has(n.kind)) || (FEED==="changes" && CHG.has(n.kind)); }
-function lis(arr){ return (arr||[]).map(x=>`<li>${esc(x)}</li>`).join(""); }
-function renderNote(n, inDrawer=false) {
-  const d = n.details || {}, compact = ["ANNOUNCED","PENDING","SOURCE_RECOVERED","TEST"].includes(n.kind);
-  const when = localTime(n.at);
-  const fixedHdr = n.kind === "REVERSED" ? "What I undid" : "What I fixed";
-  let fixed = "";
-  for (const [cat, lines] of Object.entries(d.fixed||{})) {
-    const show = lines.slice(0,4), rest = lines.slice(4);
-    fixed += `<div class="cat">${esc(cat)}</div><ul>${lis(show)}${rest.map(x=>`<li class="hid">${esc(x)}</li>`).join("")}${
-      rest.length ? `<li class="more" onclick="this.parentElement.classList.add('all')">+ ${rest.length} more…</li>` : ""}</ul>`;
+function renderList() {
+  if (!EVENTS.length) {
+    $("#list").innerHTML = `<div class="empty">No corporate actions yet. ${STATE.mode === "live" ? "Choose <b>Check NSE now</b> to read today's announcements." : "Choose <b>Run today</b> to read the day's announcements from the exchange, the custodian and the data vendors."}</div>`;
+    return;
   }
-  const checks = d.checks||[], ok = checks.filter(c=>c.passed).length;
-  const acts = [];
-  if (n.event_id && !inDrawer) acts.push(`<button onclick="openEvent('${n.event_id}')">Open event</button>`);
-  if (n.event_id && n.event_applied && ["APPLIED","AMENDED"].includes(n.kind) && ["COMPLETED","PARTIALLY_APPLIED"].includes(n.event_status))
-    acts.push(`<button class="undo" onclick="reverseEv('${n.event_id}')">↩ Undo this corporate action</button>`);
-  if (n.event_id && n.event_status === "ON_HOLD" && n.kind === "REVERSED")
-    acts.push(`<button class="go" onclick="reapplyEv('${n.event_id}')">↻ Re-apply</button>`);
-  if (n.event_id && n.event_status === "EXCEPTION" && ATTN.has(n.kind) && !inDrawer)
-    acts.push(`<button class="go" onclick="openEvent('${n.event_id}')">Decide…</button>`);
-  const settled = n.event_id && ATTN.has(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)
-    ? `<div class="settled">✓ Since resolved — event is now ${esc(n.event_status.replace("_"," ").toLowerCase())}</div>` : "";
-  return `<div class="note sev-${n.severity} ${compact?"compact":""}">
-    <div class="t"><span class="k k-${n.kind}">${n.kind.replace("_"," ")}</span><span>${esc(n.title)}</span><span class="when">${esc(when)}</span></div>
-    ${compact ? `<div class="meta">${esc((d.happened||[])[0]||"")} ${esc((d.impact||[])[0]||"")}</div>` : `
-    ${d.happened?.length ? `<div class="sec"><h5>What happened</h5><ul>${lis(d.happened)}</ul></div>` : ""}
-    ${d.impact?.length ? `<div class="sec"><h5>Impact</h5><ul>${lis(d.impact)}</ul></div>` : ""}
-    ${fixed ? `<div class="sec"><h5>${fixedHdr}</h5>${fixed}</div>` : ""}
-    ${checks.length ? `<div class="sec checks"><h5>Verification · ${ok}/${checks.length} checks passed</h5><ul>${
-        checks.map(c=>`<li class="${c.passed?"ok":"no"}">${esc(c.name)}${c.detail?` <span class="sub">(${esc(c.detail)})</span>`:""}</li>`).join("")}</ul></div>` : ""}
-    ${d.action_needed?.length ? `<div class="sec act"><h5>Action needed</h5><ul>${lis(d.action_needed)}</ul></div>` : ""}`}
-    ${settled}${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}
-  </div>`;
+  const by = {}; EVENTS.forEach(e => { const s = situation(e); (by[s[0]] ||= []).push([e, s]); });
+  $("#list").innerHTML = GROUPS.filter(([k]) => by[k]).map(([k, label]) => `<div class="group"><h3>${label} <span>${by[k].length}</span></h3>${
+    by[k].map(([e, [, lab, tone]]) => `<button class="ca b-${tone}" onclick="openEvent('${e.event_id}')">
+      <span class="co">${esc(e.name || e.symbol)}</span><span class="st t-${tone}">${esc(lab)}</span>
+      <span class="what">${esc(title(e))}</span><span class="when">ex-date ${esc(shortDay(e.ex_date) || "unknown")}</span>
+      <span class="from">${esc(terms(e))}. Reported by ${esc(e.sources.map(srcName).join(" and "))}.</span></button>`).join("")}</div>`).join("");
 }
+
 function renderFeed() {
-  const list = NOTES.filter(feedFilter);
-  $("#feed").innerHTML = list.length ? list.map(renderNote).join("") :
-    `<div class="empty">${NOTES.length ? "No messages in this filter." : "Messages appear here as corporate actions are announced, applied, amended, undone or flagged."}</div>`;
+  const list = NOTES.filter(FILTERS[FILTER]);
+  $("#feed").innerHTML = list.length ? list.map(n => message(n)).join("") :
+    `<div class="empty">${NOTES.length ? "Nothing here for this filter." : "Messages appear here as announcements arrive and the books change."}</div>`;
 }
-document.querySelectorAll("#feedbar button").forEach(b => b.onclick = () => {
-  document.querySelectorAll("#feedbar button").forEach(x=>x.classList.remove("on")); b.classList.add("on"); FEED = b.dataset.f; renderFeed(); });
-
-async function renderTab() {
-  const b = $("#tabbody");
-  if (TAB === "positions") {
-    const rows = await api("/api/positions");
-    b.innerHTML = `<div class="scroll"><table><thead><tr><th>Account</th><th>Security</th><th>Kind</th><th class="num">Quantity</th><th class="num">Cost basis</th><th class="num">Avg cost</th><th>Status</th></tr></thead><tbody>${
-      rows.map(r=>`<tr><td>${esc(r.account_id)}</td><td><b>${esc(r.symbol)}</b> <span class="sub">${esc(r.isin)}</span></td><td>${esc(r.kind)}</td>
-      <td class="num">${num(r.quantity)}</td><td class="num">${inr(r.cost_basis)}</td><td class="num">${Number(r.quantity)?num(r.cost_basis/r.quantity,2):""}</td>
-      <td>${r.sec_status==="ACTIVE"?"":`<span class="chip s-CANCELLED">${esc(r.sec_status)}</span>`}</td></tr>`).join("")}</tbody></table></div>`;
-  } else if (TAB === "orders") {
-    const rows = await api("/api/orders");
-    b.innerHTML = `<div class="scroll"><table><thead><tr><th>Order</th><th>Account</th><th>Security</th><th>Side</th><th class="num">Qty</th><th class="num">Limit</th><th>Status</th></tr></thead><tbody>${
-      rows.map(r=>`<tr><td class="mono">${esc(r.order_id)}</td><td>${esc(r.account_id)}</td><td>${esc(r.symbol)}</td><td>${esc(r.side)}</td>
-      <td class="num">${num(r.quantity)}</td><td class="num">${num(r.limit_price,2)}</td><td><span class="chip ${r.status==="OPEN"?"s-CONFIRMED":"s-CANCELLED"}">${esc(r.status)}</span></td></tr>`).join("")}</tbody></table></div>`;
-  } else if (TAB === "cash") {
-    const rows = await api("/api/cash");
-    b.innerHTML = `<table><thead><tr><th>Account</th><th>Currency</th><th class="num">Balance</th></tr></thead><tbody>${
-      rows.map(r=>`<tr><td>${esc(r.account_id)}</td><td>${esc(r.currency)}</td><td class="num">${inr(r.balance)}</td></tr>`).join("")}</tbody></table>
-      <p class="sub" style="padding:0 14px 12px">Dividend entitlements (receivables) appear on each event's detail page and settle into cash on pay-date.</p>`;
-  } else if (TAB === "securities") {
-    const rows = await api("/api/securities");
-    b.innerHTML = `<div class="scroll"><table><thead><tr><th>Symbol</th><th>ISIN</th><th>Name</th><th>Kind</th><th class="num">Face value</th><th class="num">Shares outstanding</th><th>Status</th></tr></thead><tbody>${
-      rows.map(r=>`<tr><td><b>${esc(r.symbol)}</b></td><td class="mono">${esc(r.isin)}</td><td>${esc(r.name)}</td><td>${esc(r.kind)}</td>
-      <td class="num">${esc(r.face_value||"")}</td><td class="num">${num(r.shares_outstanding)}</td><td><span class="chip ${r.status==="ACTIVE"?"s-COMPLETED":"s-CANCELLED"}">${esc(r.status)}</span></td></tr>`).join("")}</tbody></table></div>`;
-  } else if (TAB === "messaging") {
-    const m = await api("/api/messaging");
-    const hooks = m.webhooks || [];
-    b.innerHTML = `<div class="howto">
-        <div><b>1 · Every step reports</b>Each corporate action sends a message when it is announced, applied, paid, amended, undone, cancelled or needs attention.</div>
-        <div><b>2 · Same structure every time</b>What happened → impact → what I fixed (before → after) → verification checks → action needed.</div>
-        <div><b>3 · Delivered everywhere</b>This feed (live push, no refresh), webhooks to Slack / Teams / any system (HMAC-signed, retried), and the CLI console / JSONL.</div>
-        <div><b>4 · Undo is one click</b>Any applied action can be undone from its message; every change is restored from the journal. Re-apply later.</div>
-      </div>
-      <div style="padding:0 14px"><h3 style="margin:4px 0 8px;font-size:13px;color:var(--muted)">MESSAGES SENT</h3>
-        <div>${(m.counts||[]).map(c=>`<span class="k k-${c.kind}" style="display:inline-block;margin:0 6px 6px 0;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700">${c.kind} · ${c.n}</span>`).join("") || '<span class="sub">none yet</span>'}</div>
-        <h3 style="margin:14px 0 8px;font-size:13px;color:var(--muted)">WEBHOOK SUBSCRIBERS</h3></div>
-      <div class="form">
-        <input id="whurl" placeholder="https://hooks.slack.com/services/…  or  https://webhook.site/<your-id>">
-        <select id="whfmt"><option value="slack">Slack / Teams text</option><option value="json">JSON (signed)</option></select>
-        <select id="whsev"><option value="info">all messages</option><option value="warning">warnings + critical</option><option value="critical">critical only</option></select>
-        <button class="primary" onclick="addHook()">Add subscriber</button>
-      </div>
-      <table><thead><tr><th>ID</th><th>URL</th><th>Format</th><th>Min severity</th><th class="num">Delivered</th><th class="num">Pending</th><th class="num">Dead</th><th></th></tr></thead><tbody>${
-        hooks.filter(h=>h.active).map(h=>`<tr><td class="mono">${esc(h.id)}</td><td class="mono" style="max-width:360px;overflow:hidden;text-overflow:ellipsis">${esc(h.url)}</td><td>${esc(h.format||"json")}</td><td>${esc(h.min_severity)}</td>
-          <td class="num">${h.stats.delivered||0}</td><td class="num">${h.stats.pending||0}</td><td class="num">${h.stats.dead||0}</td>
-          <td class="nw"><button onclick="testHook('${h.id}')">Send test</button> <button onclick="showDeliveries('${h.id}')">Deliveries</button> <button class="danger" onclick="delHook('${h.id}')">Remove</button></td></tr>`).join("")
-        || `<tr><td colspan="8" class="empty">No subscribers. Paste a Slack incoming-webhook URL (or a free webhook.site URL) above to receive every message there.</td></tr>`}</tbody></table>
-      <div id="dlv" style="padding:10px 14px"></div>`;
-  } else if (TAB === "sources") {
-    const h = await api("/api/sources/health");
-    const src = Object.entries(h.sources || {});
-    const http = Object.entries(h.http || {});
-    b.innerHTML = `<div style="padding:12px 14px">
-      <h3 style="margin:4px 0 8px;font-size:13px;color:var(--muted)">SOURCES</h3>
-      <table><thead><tr><th>Source</th><th>State</th><th>Last poll</th><th class="num">Poll ms</th><th class="num">Notices</th><th class="num">Consecutive failures</th><th>Last error</th></tr></thead><tbody>${
-        src.map(([k,v])=>`<tr><td><b>${esc(k)}</b></td><td><span class="dot ${v.state==="UP"?"up":"down"}"></span>${esc(v.state)}</td><td class="mono">${esc(v.last_poll)}</td><td class="num">${num(v.poll_ms,1)}</td><td class="num">${num(v.notices)}</td><td class="num">${v.consecutive_failures}</td><td class="sub">${esc(v.last_error||"")}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">No polls yet</td></tr>`}</tbody></table>
-      ${http.length ? `<h3 style="margin:18px 0 8px;font-size:13px;color:var(--muted)">HTTP PER HOST · mode ${esc(h.http_mode)}</h3>
-      <table><thead><tr><th>Host</th><th class="num">Requests</th><th class="num">OK</th><th class="num">Failed</th><th class="num">Retries</th><th class="num">p50 ms</th><th class="num">p99 ms</th><th>Circuit breaker</th><th>Last error</th></tr></thead><tbody>${
-        http.map(([k,v])=>`<tr><td class="mono">${esc(k)}</td><td class="num">${v.requests}</td><td class="num">${v.ok}</td><td class="num">${v.failed}</td><td class="num">${v.retries}</td><td class="num">${v.p50_ms??""}</td><td class="num">${v.p99_ms??""}</td><td><span class="chip ${v.breaker==="closed"?"s-COMPLETED":"s-EXCEPTION"}">${esc(v.breaker)}</span></td><td class="sub">${esc(v.last_error||"")}</td></tr>`).join("")}</tbody></table>` : `<p class="sub">HTTP metrics appear in live mode.</p>`}
-    </div>`;
-  } else if (TAB === "prices") {
-    const secs = (await api("/api/securities")).filter(s => s.kind === "EQUITY");
-    if (!PRICE_ISIN) { const ev = (await api("/api/events")).find(e => e.phases_done.length);
-      PRICE_ISIN = ev ? ev.isin : (secs.find(s=>s.symbol==="RELIANCE")||secs[0]).isin; }
-    const p = await api("/api/prices/" + PRICE_ISIN);
-    b.innerHTML = `<div class="chartbox">
-      <select id="psel">${secs.map(s=>`<option value="${s.isin}" ${s.isin===PRICE_ISIN?"selected":""}>${esc(s.symbol)}</option>`).join("")}</select>
-      <div class="legend"><span><i style="background:#8696a7"></i>raw close (what the exchange printed)</span><span><i style="background:var(--accent)"></i>back-adjusted close</span><span><i style="background:var(--warn)"></i>ex-date</span></div>
-      ${chart(p)}
-      <div class="sub">${p.factors.length ? p.factors.map(f=>`ex ${f.ex_date}: factor ${Number(f.factor).toFixed(6)} (${f.event_id})`).join(" · ") : "No adjustments for this security yet."}</div>
-    </div>`;
-    $("#psel").onchange = e => { PRICE_ISIN = e.target.value; renderTab(); };
-  }
+function message(n, inSheet=false) {
+  const d = n.details || {}, [label, tone] = KIND[n.kind] || [n.kind, "grey"];
+  const sum = d.summary || n.title;
+  const acts = [];
+  if (n.event_id && !inSheet) acts.push(`<button class="linkbtn" onclick="openEvent('${n.event_id}')">Open the corporate action</button>`);
+  if (d.run_id) acts.push(`<button class="linkbtn" onclick="toggleChanges(this, ${n.id})">Show what ${n.kind === "REVERSED" ? "was restored" : "changed"}</button>`);
+  acts.push(`<button class="linkbtn" onclick="toggleDetails(this)">Details</button>`);
+  const buttons = [];
+  if (n.event_id && n.kind === "EXCEPTION" && n.event_status === "EXCEPTION" && !inSheet) buttons.push(`<button class="btn primary" onclick="openEvent('${n.event_id}')">Decide</button>`);
+  const settled = n.event_id && ["EXCEPTION","PENDING"].includes(n.kind) && n.event_status && !["EXCEPTION","PENDING_CONFIRMATION"].includes(n.event_status)
+    ? `<div class="settled">✓ Since resolved. It is now ${esc(situation({...(EVENTS.find(e=>e.event_id===n.event_id)||{status:n.event_status})})[1].toLowerCase())}.</div>` : "";
+  const sec = (t, a) => a && a.length ? `<dt>${t}</dt><dd><ul>${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></dd>` : "";
+  const checks = (d.checks||[]).map(c => `${c.passed ? "✓" : "✗"} ${c.name}${c.detail ? ` (${c.detail})` : ""}`);
+  return `<article class="msg">
+    <div class="head"><span class="kind t-${tone}"><i></i>${label}</span><time datetime="${esc(n.at)}">${msgStamp(n)}</time></div>
+    <p class="sum">${esc(sum)}</p>${settled}
+    <div class="row">${buttons.join("")}${acts.join("")}</div>
+    <div class="more" hidden data-changes></div>
+    <div class="more" hidden data-details><dl>${sec("What happened", d.happened)}${sec("Impact", d.impact)}${sec("Checks", checks)}${sec("Action needed", d.action_needed)}
+      ${d.meta && d.meta.timings_ms ? `<dt>Processing time</dt><dd>${num(d.meta.timings_ms.total, 1)} ms for ${num(d.meta.changes)} changes</dd>` : ""}</dl></div>
+  </article>`;
 }
-
-function chart(p) {
-  const s = p.series; if (s.length < 2) return `<div class="empty">Not enough data</div>`;
-  const W = 1100, H = 280, L = 64, R = 14, T = 12, B = 26;
-  const ys = s.flatMap(r => [Number(r.close), Number(r.adj_close)]);
-  let lo = Math.min(...ys), hi = Math.max(...ys); const pad = (hi-lo)*0.06 || 1; lo -= pad; hi += pad;
-  const x = i => L + i * (W-L-R) / (s.length-1), y = v => T + (hi - v) * (H-T-B) / (hi-lo);
-  const path = k => s.map((r,i)=>`${i?"L":"M"}${x(i).toFixed(1)},${y(Number(r[k])).toFixed(1)}`).join("");
-  let g = "";
-  for (let k=0;k<=4;k++){ const v = lo + (hi-lo)*k/4; g += `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#243041"/><text x="${L-8}" y="${y(v)+4}" fill="#8696a7" font-size="11" text-anchor="end">${num(v, v<100?2:0)}</text>`; }
-  const ex = p.factors.map(f => { const i = s.findIndex(r => r.date >= f.ex_date); return i < 0 ? "" :
-    `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${H-B}" stroke="#f2b84b" stroke-dasharray="4 4"/><text x="${x(i)+4}" y="${T+12}" fill="#f2b84b" font-size="11">ex ${f.ex_date}</text>`; }).join("");
-  const lab = [0, Math.floor(s.length/2), s.length-1].map(i=>`<text x="${x(i)}" y="${H-6}" fill="#8696a7" font-size="11" text-anchor="middle">${s[i].date}</text>`).join("");
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:300px">${g}${ex}
-    <path d="${path("close")}" fill="none" stroke="#8696a7" stroke-width="1.6"/>
-    <path d="${path("adj_close")}" fill="none" stroke="#4fb3ff" stroke-width="2"/>${lab}</svg>`;
+async function toggleChanges(btn, id) {
+  const box = btn.closest(".msg").querySelector("[data-changes]");
+  if (!box.hidden) { box.hidden = true; return; }
+  box.innerHTML = `<p class="lead">Loading…</p>`; box.hidden = false;
+  box.innerHTML = ledger(await api(`/api/notifications/${id}/changes`));
 }
+function toggleDetails(btn) { const b = btn.closest(".msg").querySelector("[data-details]"); b.hidden = !b.hidden; }
+document.querySelectorAll("#seg button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#seg button").forEach(x => x.setAttribute("aria-pressed", x === b)); FILTER = b.dataset.f; renderFeed(); });
+function flashNewest(){ const f = $("#feed"); f.scrollTop = 0; const m = f.querySelector(".msg"); if (m) m.classList.add("flash"); }
 
-const PHASES = {CASH_DIVIDEND: [["EX","Ex-date","positions, prices, orders, entitlements"],["PAY","Payment","cash credited"]]};
-const fmtDate = d => d ? new Date(d + "T00:00:00").toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"}) : "—";
-const localTime = at => at ? new Date(at).toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"}) : "";
-function daysUntil(d, today){ return Math.round((new Date(d) - new Date(today)) / 86400000); }
-
-async function openEvent(id) {
-  const [d, st] = await Promise.all([api("/api/events/" + encodeURIComponent(id)), api("/api/state")]);
-  const e = d.event, today = st.clock;
+// ===================================================================== event sheet
+async function openEvent(id, quiet=false) {
+  OPEN = id;
+  const d = await api("/api/events/" + encodeURIComponent(id));
+  const e = d.event, today = STATE.clock;
   const latest = {}; d.notices.forEach(n => latest[n.source] = n);
   const srcs = Object.keys(latest);
-  const DF = ["ex_date","record_date","pay_date"];
-  const val = (n, f) => DF.includes(f) ? n[f] : n.terms[f];
-  const golden = f => DF.includes(f) ? e[f] : e.terms[f];
-  const fields = [...new Set([...DF, ...Object.keys(e.terms), ...srcs.flatMap(s => Object.keys(latest[s].terms))])];
+  const DATES = ["ex_date","record_date","pay_date"];
+  const val = (n, f) => DATES.includes(f) ? n[f] : n.terms[f];
   const norm = v => v == null || v === "" ? null : (isNaN(v) ? String(v).toUpperCase() : Number(v));
+  const KEYF = ["amount","ratio_new","ratio_old","subscription_price","new_symbol","new_isin","acquirer_isin","child_ref_price","cash_per_share","ex_date","pay_date","record_date"];
+  const fields = KEYF.filter(f => srcs.some(s => val(latest[s], f) != null) || (DATES.includes(f) ? e[f] : e.terms[f]) != null);
   const conflicted = fields.filter(f => new Set(srcs.map(s => norm(val(latest[s], f))).filter(v => v !== null)).size > 1);
-  const fmtVal = (f, v) => f === "amount" || f.endsWith("price") ? "₹" + v : v;
+  const LBL = {amount:"amount", ratio_new:"ratio", ratio_old:"ratio", subscription_price:"subscription price", new_symbol:"new ticker", new_isin:"new ISIN",
+    acquirer_isin:"acquirer", child_ref_price:"reference price", cash_per_share:"cash per share", ex_date:"ex-date", pay_date:"payment date", record_date:"record date"};
+  const show = (f, v) => v == null || v === "" ? null : (["amount","subscription_price","child_ref_price","cash_per_share"].includes(f) ? `₹${num(v,2)}` : DATES.includes(f) ? day(v) : v);
   const res = e.resolution || {};
-  const hasHold = e.status === "ON_HOLD";
+  const [, sitLabel, tone] = situation(e);
+  const PH = e.ca_type === "CASH_DIVIDEND" ? [["EX","Ex-date","holdings, prices, orders and entitlements are updated"],["PAY","Payment","cash is credited"]]
+           : [["EX", e.ca_type === "MERGER" ? "Effective date" : "Ex-date", "holdings, prices and orders are updated"]];
+  const phDate = p => p[0] === "PAY" ? (e.pay_date || e.ex_date) : e.ex_date;
+  const next = PH.find(p => !e.phases_done.includes(p[0]));
+  const daysTo = d2 => Math.round((new Date(d2) - new Date(today)) / 864e5);
 
-  // ---------- 1. plain-language status + the action that matters
-  const phases = PHASES[e.ca_type] || [["EX", e.ca_type === "MERGER" ? "Effective date" : "Ex-date", "positions, prices, orders"]];
-  const nextPhase = phases.find(p => !e.phases_done.includes(p[0]));
-  const phaseDate = p => p[0] === "PAY" ? (e.pay_date || e.ex_date) : e.ex_date;
-  const choice = s => `<button class="pick" onclick="decide('${e.event_id}','${s}')"><b>${conflicted.map(f => esc(fmtVal(f, val(latest[s], f) ?? "—"))).join(" · ")}</b><span>according to ${esc(s)}${latest[s].tier === 1 ? " (primary)" : ""}</span></button>`;
-  let box;
+  // ---- state panel: what's going on, and the one thing to do
+  const choiceBtn = (s, label) => `<button class="choice" onclick="decide('${e.event_id}','${s}')"><b>${esc(label)}</b><span>as reported by ${esc(srcName(s))}${latest[s].tier === 1 ? " (official source)" : ""}</span></button>`;
+  const valuesOf = s => conflicted.filter(f => f !== "ratio_old").map(f => f === "ratio_new" ? `${val(latest[s],"ratio_new")}:${val(latest[s],"ratio_old")}` : show(f, val(latest[s], f)) || "not given").join(", ");
+  let panel;
   if (e.status === "EXCEPTION" && conflicted.length) {
-    box = `<div class="state bad"><h3>⚠ Your decision is needed</h3>
-      <p>The sources disagree on <b>${conflicted.map(f => f.replace("_"," ")).join(", ")}</b>. Nothing has been applied, and nothing will be until you choose. Which is correct?</p>
-      <div class="picks">${srcs.filter(s => conflicted.some(f => val(latest[s], f) != null)).map(choice).join("")}</div>
-      <p class="sub">Tip: check the exchange filing or the registrar before choosing. Your choice and note are kept in the audit trail.</p></div>`;
+    panel = `<div class="state red"><h2>Your decision is needed</h2>
+      <p>The sources disagree on the <b>${[...new Set(conflicted.map(f => LBL[f]))].join(" and ")}</b>. Nothing has been applied, and nothing will be until you choose which one is right.</p>
+      <div class="choices">${srcs.filter(s => conflicted.some(f => val(latest[s], f) != null)).map(s => choiceBtn(s, valuesOf(s))).join("")}</div>
+      <p style="font-size:13.5px;color:var(--ink2)">Check the company's exchange filing before choosing. Your choice and your note are kept in the audit trail, and you can change it later.</p></div>`;
   } else if (e.status === "EXCEPTION") {
-    box = `<div class="state bad"><h3>⚠ Needs attention</h3><p>${esc((e.flags.find(f=>f.type!=="warning")||{}).text || "Processing failed and was rolled back; nothing was changed. See the messages below.")}</p></div>`;
+    const fail = d.notifications.slice().reverse().find(n => n.kind === "EXCEPTION");
+    panel = `<div class="state red"><h2>This couldn't be applied</h2><p>${esc(fail ? fail.details.summary : "Processing failed.")}</p><p>Nothing was changed: the attempt was rolled back completely.</p></div>`;
   } else if (e.status === "PENDING_CONFIRMATION") {
     const missing = (e.flags.find(f => f.type === "missing") || {}).fields;
-    box = missing ? `<div class="state warn"><h3>⏳ Waiting for details</h3><p>Announced, but not enough detail to process yet: missing <b>${esc(missing.join(", "))}</b>. It completes automatically when another source (e.g. the custodian) sends them.</p></div>`
-      : `<div class="state warn"><h3>⏳ Waiting for confirmation</h3><p>Only <b>${esc(srcs.join(", "))}</b> (a secondary source) has reported this, so it is not trusted yet. It applies automatically once the exchange/custodian or a second vendor confirms.</p>
-        <div class="picks">${srcs.map(s => `<button class="pick" onclick="decide('${e.event_id}','${s}')"><b>Confirm it myself</b><span>use ${esc(s)}'s terms</span></button>`).join("")}</div></div>`;
-  } else if (hasHold) {
-    box = `<div class="state warn"><h3>⏸ On hold — undone by a person</h3><p>${esc(res.note || "")}. Every change was restored. Nothing will happen until you re-apply it.</p>
-      <div class="picks"><button class="pick go" onclick="reapplyEv('${e.event_id}')"><b>↻ Re-apply</b><span>apply it again now</span></button></div></div>`;
+    panel = missing
+      ? `<div class="state amber"><h2>Waiting for the full details</h2><p>${esc(srcs.map(srcName).join(" and "))} announced this, but without the ${esc(missing.map(m => LBL[m] || m).join(", "))}. It completes on its own when another source sends them.</p></div>`
+      : `<div class="state amber"><h2>Waiting for confirmation</h2><p>So far only ${esc(srcs.map(srcName).join(" and "))} has reported this. A single data vendor isn't trusted on its own, so it waits for the exchange, the custodian or a second vendor to confirm.</p>
+         <div class="choices">${srcs.map(s => `<button class="choice" onclick="decide('${e.event_id}','${s}')"><b>Confirm it myself</b><span>use ${esc(srcName(s))}'s terms</span></button>`).join("")}</div></div>`;
+  } else if (e.status === "ON_HOLD") {
+    panel = `<div class="state amber"><h2>On hold: you undid this</h2><p>Every change it made was restored${res.note && res.note.trim() ? ` (your note: “${esc(res.note)}”)` : ""}. Nothing will happen until you apply it again.</p>
+      <div class="choices"><button class="btn go" onclick="reapplyEv('${e.event_id}')">Apply it again</button></div></div>`;
   } else if (e.status === "CANCELLED") {
-    box = `<div class="state"><h3>🚫 Cancelled</h3><p>The issuer/source cancelled this event. ${e.phases_done.length ? "" : "Nothing had been applied."}</p></div>`;
-  } else if (e.status === "CONFIRMED" && nextPhase) {
-    const dd = daysUntil(phaseDate(nextPhase), today);
-    box = `<div class="state ok"><h3>✓ Confirmed — scheduled</h3><p>Nothing has changed yet. <b>${nextPhase[1]} processing runs automatically on ${fmtDate(phaseDate(nextPhase))}</b> ${dd > 0 ? `(in ${dd} day${dd>1?"s":""})` : "(today)"}: ${nextPhase[2]}.</p><div id="pv"><p class="sub">Loading preview of what will change…</p></div></div>`;
+    panel = `<div class="state grey"><h2>Cancelled</h2><p>The source withdrew this corporate action.${e.phases_done.length ? "" : " Nothing had been applied."}</p></div>`;
+  } else if (e.status === "CONFIRMED" && next) {
+    const n = daysTo(phDate(next));
+    panel = `<div class="state blue"><h2>Scheduled for ${day(phDate(next))}</h2><p>Nothing has changed yet. ${n > 0 ? `In ${n} day${n > 1 ? "s" : ""}` : "Today"}, ${esc(next[2])} automatically.</p></div>`;
   } else if (e.status === "PARTIALLY_APPLIED") {
-    box = `<div class="state ok"><h3>✓ ${phases[0][1]} done</h3><p>Positions, prices and orders are updated. <b>${nextPhase ? `${nextPhase[1]} (${nextPhase[2]}) runs on ${fmtDate(phaseDate(nextPhase))}.` : ""}</b></p>
-      <div class="picks"><button class="pick undo" onclick="reverseEv('${e.event_id}')"><b>↩ Undo</b><span>restore everything it changed</span></button></div></div>`;
+    panel = `<div class="state green"><h2>Applied on ${day(e.ex_date)}</h2><p>Holdings, prices and orders are updated.${next ? ` On ${day(phDate(next))}, ${esc(next[2])}.` : ""}</p>
+      <div class="choices"><button class="btn undo" onclick="reverseEv('${e.event_id}')">Undo this corporate action</button></div></div>`;
   } else {
-    box = `<div class="state ok"><h3>✓ Fully applied</h3><p>Everything this event affects has been updated and verified. See "What changed" below.</p>
-      <div class="picks"><button class="pick undo" onclick="reverseEv('${e.event_id}')"><b>↩ Undo</b><span>restore everything it changed</span></button></div></div>`;
+    panel = `<div class="state green"><h2>Done</h2><p>Everything this corporate action affects has been updated and checked. If it turns out to be wrong, you can undo it: every change is put back exactly as it was.</p>
+      <div class="choices"><button class="btn undo" onclick="reverseEv('${e.event_id}')">Undo this corporate action</button></div></div>`;
   }
-  // decision summary + change decision (any time a conflict was decided)
-  const decided = res.source || (res.terms && Object.keys(res.terms).length);
-  const decision = decided && !["EXCEPTION","CANCELLED"].includes(e.status) ? `<div class="decision">
-      <span>🧑‍⚖️ <b>Your decision:</b> use ${esc(res.source || JSON.stringify(res.terms))}'s values${res.note ? ` — “${esc(res.note)}”` : ""}</span>
-      <details><summary>Change decision</summary><p class="sub">${e.phases_done.length ? "It has already been applied: changing it undoes the applied version and applies the new one automatically." : "It hasn't been applied yet, so nothing needs undoing."}</p>
-      <div class="picks">${srcs.filter(s => s !== res.source).map(s => `<button class="pick" onclick="decide('${e.event_id}','${s}')"><b>${(conflicted.length ? conflicted : ["terms"]).map(f => esc(f === "terms" ? "their terms" : fmtVal(f, val(latest[s], f) ?? "—"))).join(" · ")}</b><span>switch to ${esc(s)}</span></button>`).join("")}</div></details></div>` : "";
+  const decided = res.source && !["EXCEPTION","CANCELLED","PENDING_CONFIRMATION"].includes(e.status);
+  const decision = decided ? `<div class="decision">You decided to use <b>${esc(srcName(res.source))}</b>'s figures${res.note && res.note.trim() ? `, noting “${esc(res.note)}”` : ""}.
+    <details><summary>Change this decision</summary><p class="lead" style="margin:6px 0">${e.phases_done.length ? "It has already been applied. Choosing differently undoes the applied version and applies the new one straight away." : "It hasn't been applied yet, so nothing needs undoing."}</p>
+    <div class="choices">${srcs.filter(s => s !== res.source).map(s => choiceBtn(s, conflicted.length ? valuesOf(s) : "Their figures")).join("")}</div></details></div>` : "";
 
-  // ---------- 2. timeline
-  const firstSeen = d.notices.length ? d.notices[0].received_at.slice(0,10) : null;
-  const stepsData = [["Announced", firstSeen, true],
-    ["Confirmed", null, !["PENDING_CONFIRMATION","EXCEPTION"].includes(e.status) || e.phases_done.length > 0],
-    ...phases.map(p => [p[1], phaseDate(p), e.phases_done.includes(p[0])])];
-  const timeline = `<div class="steps">${stepsData.map(([label, date, done], i) => {
-      const cur = !done && (i === 0 || stepsData[i-1][2]);
-      return `<div class="step ${done ? "done" : cur ? "cur" : ""} ${hasHold && i > 1 ? "held" : ""}"><i>${done ? "✓" : i+1}</i><b>${label}</b><span>${date ? fmtDate(date) : ""}</span></div>`; }).join("")}</div>`;
+  // ---- steps (a real sequence)
+  const confirmed = !["PENDING_CONFIRMATION","EXCEPTION"].includes(e.status) || e.phases_done.length > 0;
+  const steps = [["Announced", d.notices.length ? day(d.notices[0].received_at.slice(0,10)) : "", true], ["Confirmed", decided ? "by your decision" : confirmed ? "sources agree" : "", confirmed],
+    ...PH.map(p => [p[1], day(phDate(p)), e.phases_done.includes(p[0])])];
+  const firstOpen = steps.findIndex(s => !s[2]);
+  const stepsHtml = `<ol class="steps" aria-label="Progress">${steps.map(([l, dt, done], i) => `<li class="${done ? "done" : i === firstOpen ? "cur" : ""}"><b>${l}</b>${esc(dt)}</li>`).join("")}</ol>`;
 
-  // ---------- 3. what changed (from the latest APPLIED messages)
-  const appliedMsgs = d.notifications.filter(n => n.kind === "APPLIED" && n.id > Math.max(0, ...d.notifications.filter(x => x.kind === "REVERSED").map(x => x.id)));
-  const changed = e.phases_done.length && appliedMsgs.length ? `<h4>What changed</h4><div class="changed">${appliedMsgs.map(n =>
-      Object.entries(n.details.fixed || {}).map(([cat, lines]) => `<div class="cat">${esc(cat)}</div><ul>${lines.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`).join("")).join("")}</div>` : "";
+  // ---- provenance: where the information came from
+  const said = s => {
+    const n = latest[s], t = [];
+    if (val(n,"amount")) t.push(`₹${num(val(n,"amount"),2)} per share`);
+    if (val(n,"ratio_new")) t.push(`ratio ${val(n,"ratio_new")}:${val(n,"ratio_old")}`);
+    if (val(n,"subscription_price")) t.push(`at ₹${num(val(n,"subscription_price"),2)}`);
+    if (val(n,"new_symbol")) t.push(`new ticker ${val(n,"new_symbol")}`);
+    if (n.ex_date) t.push(`ex-date ${day(n.ex_date)}`);
+    if (n.pay_date) t.push(`paid ${day(n.pay_date)}`);
+    return t.length ? t.join(", ") : "no terms, only that it is happening";
+  };
+  const verdict = s => {
+    const bad = conflicted.filter(f => val(latest[s], f) != null && norm(val(latest[s], f)) !== norm(DATES.includes(f) ? e[f] : e.terms[f]));
+    if (latest[s].function === "CANCEL") return `<span class="t-grey">withdrew it</span>`;
+    if (!conflicted.length || e.status === "EXCEPTION") return conflicted.some(f => val(latest[s], f) != null) && e.status === "EXCEPTION" ? `<span class="t-red">disagrees</span>` : `<span class="t-green">✓ agrees</span>`;
+    return bad.length ? `<span class="t-grey">not used</span>` : `<span class="t-green">✓ used</span>`;
+  };
+  const provHtml = `<ul class="prov">${srcs.map(s => `<li><div class="src"><b>${esc(srcName(s))}</b><span>${latest[s].tier === 1 ? "official source" : "data vendor"}, ${stamp(latest[s].received_at)}${latest[s].function === "AMEND" ? ", corrected" : ""}</span></div>
+      <div class="said">${esc(said(s))}</div><div class="verdict">${verdict(s)}</div></li>`).join("")}</ul>
+    <p class="final">${e.status === "EXCEPTION" && conflicted.length ? "No final figures yet: waiting for your decision." : `Final terms: <b>${esc(terms(e))}</b>, ex-date ${day(e.ex_date)}${e.pay_date && e.pay_date !== e.ex_date ? `, paid ${day(e.pay_date)}` : ""}. ${decided ? "Based on your decision." : srcs.length > 1 ? "The sources agree." : "From the source above."}`}</p>`;
 
-  // ---------- 4. technical (collapsed)
-  const cmp = fields.map(f => {
-    const vals = srcs.map(s => val(latest[s], f));
-    const conflict = conflicted.includes(f);
-    return `<tr><td class="mono">${f}</td><td class="mono"><b>${esc(golden(f) ?? "—")}</b></td>${vals.map(v =>
-      `<td class="mono ${conflict && v != null ? (norm(v) === norm(golden(f)) && e.status !== "EXCEPTION" ? "win" : "conflict") : ""}">${v == null || v === "" ? '<span class="sub">—</span>' : esc(v)}</td>`).join("")}</tr>`;
-  }).join("");
-  const technical = `<details class="tech"><summary>Technical details — golden record, source notices, journal (${d.journal.length} changes)</summary>
-    <h4>Golden record (v${e.version}) vs. each source's latest view</h4>
-    <table><thead><tr><th>Field</th><th>Golden</th>${srcs.map(s=>`<th>${esc(s)} <span class="sub">tier ${latest[s].tier} · ${esc(latest[s].function)}</span></th>`).join("")}</tr></thead><tbody>${cmp}</tbody></table>
-    <h4>Notices received (${d.notices.length})</h4>
-    <table><thead><tr><th>Received</th><th>Source</th><th>Function</th><th>Ref</th></tr></thead><tbody>${d.notices.map(n=>`<tr><td class="mono">${esc(n.received_at)}</td><td>${esc(n.source)}</td><td>${esc(n.function)}</td><td class="mono">${esc(n.source_ref)}</td></tr>`).join("")}</tbody></table>
-    <h4>Journal — every field this event changed</h4>
-    ${d.journal.length ? `<div class="scroll"><table><thead><tr><th>#</th><th>Phase</th><th>Op</th><th>Table</th><th>Key</th><th>Field</th><th>Before</th><th>After</th><th>Reason</th></tr></thead><tbody>${
-      d.journal.map(j=>`<tr class="${j.reversed_by?"rev":""}" title="${j.reversed_by?"reversed by "+j.reversed_by:""}"><td class="mono">${j.id}</td><td>${j.phase} v${j.event_version}</td><td>${j.op}</td><td>${j.tbl}</td>
-      <td class="mono">${j.op.startsWith("BULK") ? `${num((JSON.parse(j.row||"{}")).count)} rows (set-based)` : esc(Object.values(JSON.parse(j.key)).join(" / "))}</td><td class="mono">${esc(j.field||"")}</td>
-      <td class="mono">${esc(j.before ?? (j.op==="DELETE"?"(row)":""))}</td><td class="mono">${esc(j.after ?? (j.op==="INSERT"?"(new row)":""))}</td><td class="sub">${esc(j.reason)}</td></tr>`).join("")}</tbody></table></div><p class="sub">Struck-through rows were undone (by an amendment or a manual undo).</p>` : `<p class="sub">Nothing applied yet.</p>`}
-    <div class="actions"><button onclick="preview('${e.event_id}', 'pv2')">Dry-run the next phase</button></div><div id="pv2"></div>
+  // ---- what changed / will change
+  let changeHtml = "";
+  if (e.phases_done.length) {
+    changeHtml = `<h2 class="sec">What it changed</h2><p class="lead">Old values are struck through; new values are in bold.</p>${ledger(await api(`/api/events/${encodeURIComponent(id)}/changes`))}`;
+  } else if (["CONFIRMED"].includes(e.status)) {
+    const pv = await api(`/api/events/${encodeURIComponent(id)}/preview`, {method:"POST"});
+    const p = pv[0];
+    changeHtml = `<h2 class="sec">What it will change</h2>${p && p.ok ? `<p class="lead">A dry run against today's books. Nothing has been written yet.</p>${ledger(p.rows)}` :
+      `<p class="t-red">A dry run says this would fail right now: ${esc(p ? p.error : "unknown")}. It will be flagged on the day if this isn't fixed.</p>`}`;
+  }
+
+  // ---- history
+  const hist = `<ol class="timeline">${d.notifications.slice().reverse().map(n => `<li><time>${msgStamp(n)}</time><div><span class="t-${(KIND[n.kind]||["","grey"])[1]}" style="font-weight:600">${(KIND[n.kind]||[n.kind])[0]}.</span> ${esc(n.details.summary || n.title)}</div></li>`).join("")}</ol>`;
+
+  // ---- technical
+  const tech = `<details class="tech"><summary>Technical details for auditors and engineers</summary>
+    <p class="lead" style="margin-top:10px">Event <span class="code">${esc(e.event_id)}</span>, version ${e.version}, status <span class="code">${esc(e.status)}</span>.</p>
+    <table class="grid"><thead><tr><th>Field</th><th>Final</th>${srcs.map(s=>`<th>${esc(srcName(s))}</th>`).join("")}</tr></thead><tbody>
+    ${[...new Set([...DATES, ...Object.keys(e.terms), ...srcs.flatMap(s => Object.keys(latest[s].terms))])].map(f => `<tr><td class="code">${f}</td><td><b>${esc((DATES.includes(f) ? e[f] : e.terms[f]) ?? "")}</b></td>${srcs.map(s=>`<td>${esc(val(latest[s], f) ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>
+    <h3 style="font-size:14px;margin:16px 0 6px">Journal (${d.journal.length} entries; struck-through entries were undone)</h3>
+    ${d.journal.length ? `<table class="grid"><thead><tr><th>#</th><th>Phase</th><th>Operation</th><th>Table</th><th>Key</th><th>Field</th><th>Before</th><th>After</th></tr></thead><tbody>${
+      d.journal.map(j => `<tr class="${j.reversed_by ? "struck" : ""}"><td>${j.id}</td><td>${j.phase} v${j.event_version}</td><td>${j.op}</td><td>${j.tbl}</td>
+        <td class="code">${j.op.startsWith("BULK") ? `${num(JSON.parse(j.row||"{}").count)} rows` : esc(Object.values(JSON.parse(j.key)).join(" / "))}</td><td class="code">${esc(j.field||"")}</td><td>${esc(j.before ?? "")}</td><td>${esc(j.after ?? "")}</td></tr>`).join("")}</tbody></table>` : `<p class="lead">Nothing applied yet.</p>`}
+    <h3 style="font-size:14px;margin:16px 0 6px">Raw notices</h3>
+    ${d.notices.map(n => `<p class="lead" style="margin:4px 0"><b>${esc(srcName(n.source))}</b> ${esc(n.function)} ${esc(n.received_at)} <span class="code">${esc(n.source_ref)}</span></p>`).join("")}
   </details>`;
 
-  $("#dbody").innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:start;gap:12px">
-      <div><h3>${esc(e.symbol)} · ${esc(e.headline)}</h3><div class="sub">${esc(e.name)} · ${esc(e.isin)} · <span class="mono">${esc(e.event_id)}</span></div></div>
-      <div style="white-space:nowrap"><span class="chip s-${e.status}">${esc(e.status.replace("_"," "))}</span> <button onclick="closeDrawer()">✕</button></div>
-    </div>
-    ${timeline}${box}${decision}${changed}
-    <h4>Messages for this event</h4>
-    <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden">${d.notifications.slice().reverse().map(n => renderNote({...n, event_status: e.status, event_applied: e.phases_done.length > 0}, true)).join("")}</div>
-    ${technical}`;
-  $("#drawer").classList.add("open");
-  if (e.status === "CONFIRMED" && nextPhase) preview(e.event_id, "pv", true);
+  const sec = e.symbol ? `${e.name} (${e.symbol})` : e.isin;
+  $("#sheet").innerHTML = `<button class="btn quiet close" onclick="closeSheet()" aria-label="Close">Close</button>
+    <h1>${esc(title(e))}</h1><p class="issuer">${esc(sec)}</p>
+    <div class="facts"><div><span>What holders get</span>${esc(terms(e))}</div><div><span>Ex-date</span>${day(e.ex_date) || "not yet known"}</div>
+      ${e.pay_date && e.pay_date !== e.ex_date ? `<div><span>Payment date</span>${day(e.pay_date)}</div>` : ""}<div><span>ISIN</span>${esc(e.isin)}</div>
+      <div><span>Status</span><b class="t-${tone}">${esc(sitLabel)}</b></div></div>
+    ${stepsHtml}${panel}${decision}${changeHtml}
+    <h2 class="sec">Where this information came from</h2>${provHtml}
+    <h2 class="sec">History</h2>${hist}${tech}`;
+  $("#scrim").classList.add("open");
+  if (!quiet) $("#sheet").scrollTop = 0;
 }
-async function decide(id, src){
-  const note = prompt(`Use ${src}'s values for ${id}?\n\nOptional note for the audit trail (who/what you checked):`, "");
-  if (note === null) return;
-  await api(`/api/events/${encodeURIComponent(id)}/resolve`, {method:"POST", body: JSON.stringify({source: src, note})});
-  toast("Decision recorded"); await refresh(); showNewest(); openEvent(id);
-}
-function closeDrawer(){ $("#drawer").classList.remove("open"); }
-$("#drawer").addEventListener("click", e => { if (e.target.id === "drawer") closeDrawer(); });
+function closeSheet(){ OPEN = null; $("#scrim").classList.remove("open"); }
+$("#scrim").addEventListener("click", e => { if (e.target.id === "scrim") closeSheet(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { if ($("#modal").classList.contains("open")) $("#mNo")?.click(); else closeSheet(); } });
 
-async function preview(id, target="pv2", friendly=false){
-  const el = $("#" + target); if (!el) return;
-  const r = await api(`/api/events/${encodeURIComponent(id)}/preview`, {method:"POST"});
-  if (!r.length) { el.innerHTML = `<p class="sub">No pending phase.</p>`; return; }
-  const p = r[0];
-  if (!p.ok) { el.innerHTML = `<p class="bad-text">⚠ A dry run says this would fail right now: ${esc(p.error)}. It will be flagged on the day if not fixed.</p>`; return; }
-  el.innerHTML = `<div class="${friendly ? "preview" : ""}"><b>${friendly ? "Preview — what will change (dry run, nothing written):" : `Dry run of phase ${p.phase}: would succeed, nothing written`}</b>${
-    Object.entries(p.impacts).map(([k,v])=>`<div class="cat">${esc(k)}</div><ul>${v.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`).join("")}
-    <div class="sub">${p.checks.filter(c=>c.passed).length}/${p.checks.length} verification checks would pass.</div></div>`;
+// ===================================================================== actions
+async function decide(id, src) {
+  const e = EVENTS.find(x => x.event_id === id) || {};
+  const note = await ask({title: `Use ${srcName(src)}'s figures?`, text: `For ${esc(e.name || id)}. Add a note saying what you checked; it is kept in the audit trail.`,
+    input: "e.g. checked the company's BSE filing", ok: "Use these figures"});
+  if (note === null) return;
+  await api(`/api/events/${encodeURIComponent(id)}/resolve`, {method:"POST", body: JSON.stringify({source: src, note: note.trim()})});
+  toast("Decision recorded"); await refresh(); flashNewest();
 }
-async function reverseEv(id){
-  if(!confirm(`Undo ${id}?\n\nEvery change it made (positions, price history, orders, cash, entitlements) is restored from the journal, and the event is put ON HOLD until you re-apply it. A message lists exactly what was restored.`)) return;
-  const reason = prompt("Reason (kept in the audit trail):", "checked with the registrar") ;
-  if (reason === null) return;
-  const r = await api(`/api/events/${encodeURIComponent(id)}/reverse`, {method:"POST", body: JSON.stringify({reason})});
-  toast(r.warnings.length ? "Undone, with warnings: " + r.warnings[0] : "Undone: every change restored");
-  FEED = "all"; document.querySelectorAll("#feedbar button").forEach(x=>x.classList.toggle("on", x.dataset.f==="all"));
-  await refresh(); showNewest(); if ($("#drawer").classList.contains("open")) openEvent(id); }
-function showNewest(){ const f = $("#feed"); f.scrollTop = 0; const n = f.querySelector(".note"); if (n) n.classList.add("flash"); }
-async function reapplyEv(id){
-  if(!confirm(`Re-apply ${id}? It is reconciled again and applied now if its dates have passed.`)) return;
-  const r = await api(`/api/events/${encodeURIComponent(id)}/reapply`, {method:"POST", body: JSON.stringify({note:"re-applied from dashboard"})});
-  toast(`Re-applied: ${id} is ${r.status}`); await refresh(); showNewest(); if ($("#drawer").classList.contains("open")) openEvent(id); }
+async function reverseEv(id) {
+  const e = EVENTS.find(x => x.event_id === id) || {};
+  const why = await ask({title: `Undo ${title(e)} for ${e.name || id}?`, text: "Every change it made (holdings, prices, orders, cash and entitlements) will be put back exactly as before, and it stays on hold until you apply it again. A message will list everything that was restored.",
+    input: "Why are you undoing it?", ok: "Undo it", tone: "primary"});
+  if (why === null) return;
+  const r = await api(`/api/events/${encodeURIComponent(id)}/reverse`, {method:"POST", body: JSON.stringify({reason: why.trim() || "no reason given"})});
+  toast(r.warnings.length ? `Undone. ${r.warnings.length} item(s) need review` : "Undone. Everything was restored");
+  FILTER = "all"; document.querySelectorAll("#seg button").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === "all"));
+  await refresh(); flashNewest();
+}
+async function reapplyEv(id) {
+  const ok = await ask({title: "Apply it again?", text: "The sources are reconciled again and it is applied now if its date has passed.", ok: "Apply again"});
+  if (!ok) return;
+  await api(`/api/events/${encodeURIComponent(id)}/reapply`, {method:"POST", body: JSON.stringify({note:"applied again from the desk"})});
+  toast("Applied again"); await refresh(); flashNewest();
+}
+async function busy(fn){ document.querySelectorAll(".actions-top .btn").forEach(b => b.disabled = true);
+  try { await fn(); } finally { document.querySelectorAll(".actions-top .btn").forEach(b => b.disabled = false); } }
+const daySummary = r => `${day(r.date)}: ${r.ingest.new} new notice${r.ingest.new === 1 ? "" : "s"}, ${r.applied.length} update${r.applied.length === 1 ? "" : "s"} applied`;
+$("#bToday").onclick = () => busy(async () => { const r = await api("/api/clock/today", {method:"POST"}); toast(daySummary(r)); await refresh(); });
+$("#bNext").onclick = () => busy(async () => { const r = await api("/api/clock/advance", {method:"POST"}); toast(daySummary(r)); await refresh(); });
+$("#bReset").onclick = async () => { if (!await ask({title:"Reset the demo?", text:"The demo week starts again from 18 Dec 2026. Everything done so far is cleared.", ok:"Reset"})) return;
+  OPEN = null; closeSheet(); await api("/api/demo/reset", {method:"POST"}); await refresh(); };
+$("#bPoll").onclick = () => busy(async () => { toast("Reading NSE…"); const r = await api("/api/live/poll", {method:"POST"});
+  const p = r.bootstrap ? r.bootstrap.poll : r; const down = Object.keys(p.ingest.source_errors || {}).length;
+  toast(down ? "NSE couldn't be reached. See Data sources." : `NSE: ${p.nse_rows} announcements, ${p.ingest.new} new, ${p.phases_applied} applied`); await refresh(); });
+
+// ===================================================================== books
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach(x => x.setAttribute("aria-selected", x === b)); TAB = b.dataset.t; renderTab(); });
+async function renderTab() {
+  const p = $("#panel");
+  if (TAB === "holdings") {
+    const rows = await api("/api/positions");
+    p.innerHTML = rows.length ? `<table class="grid"><thead><tr><th>Account</th><th>Security</th><th class="num">Shares</th><th class="num">Average cost</th><th class="num">Cost basis</th><th></th></tr></thead><tbody>${
+      rows.map(r => `<tr><td>${esc(r.account_id)}</td><td><b>${esc(r.symbol)}</b>${r.kind === "RIGHTS" ? ` <span class="tag">rights</span>` : ""}</td><td class="num">${num(r.quantity)}</td>
+        <td class="num">${Number(r.quantity) ? inr(r.cost_basis / r.quantity) : ""}</td><td class="num">${inr(r.cost_basis)}</td><td>${r.sec_status !== "ACTIVE" ? `<span class="tag amber">${esc(r.sec_status.toLowerCase())}</span>` : ""}</td></tr>`).join("")}</tbody></table>`
+      : `<p class="lead">No holdings yet.</p>`;
+  } else if (TAB === "orders") {
+    const rows = await api("/api/orders");
+    p.innerHTML = `<table class="grid"><thead><tr><th>Order</th><th>Account</th><th>Security</th><th>Side</th><th class="num">Quantity</th><th class="num">Limit price</th><th>Status</th></tr></thead><tbody>${
+      rows.map(r => `<tr><td>${esc(r.order_id)}</td><td>${esc(r.account_id)}</td><td>${esc(r.symbol)}</td><td>${r.side === "BUY" ? "Buy" : "Sell"}</td><td class="num">${num(r.quantity)}</td><td class="num">${inr(r.limit_price)}</td>
+        <td><span class="tag ${r.status === "OPEN" ? "green" : ""}">${r.status === "OPEN" ? "open" : "cancelled"}</span></td></tr>`).join("")}</tbody></table>`;
+  } else if (TAB === "cash") {
+    const rows = await api("/api/cash");
+    p.innerHTML = `<table class="grid"><thead><tr><th>Account</th><th>Currency</th><th class="num">Balance</th></tr></thead><tbody>${
+      rows.map(r => `<tr><td>${esc(r.account_id)}</td><td>${esc(r.currency)}</td><td class="num">${inr(r.balance)}</td></tr>`).join("")}</tbody></table>
+      <p class="lead" style="margin-top:10px">Dividends are booked as entitlements on the ex-date and land here on the payment date.</p>`;
+  } else if (TAB === "prices") {
+    const secs = (await api("/api/securities")).filter(s => s.kind === "EQUITY");
+    if (!PRICE_ISIN) { const ev = EVENTS.find(e => e.phases_done.length && !["SYMBOL_CHANGE","DELISTING","MERGER"].includes(e.ca_type)); PRICE_ISIN = ev ? ev.isin : (secs[0] || {}).isin; }
+    if (!PRICE_ISIN) { p.innerHTML = `<p class="lead">No prices yet.</p>`; return; }
+    const pr = await api("/api/prices/" + PRICE_ISIN);
+    p.innerHTML = `<div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><label>Security <select class="field" id="psel">${secs.map(s => `<option value="${s.isin}" ${s.isin === PRICE_ISIN ? "selected" : ""}>${esc(s.symbol)}: ${esc(s.name)}</option>`).join("")}</select></label>
+      <span class="lead" style="margin:0">After a bonus, split or dividend the price drops on the ex-date. The adjusted line rescales earlier prices so the history stays comparable.</span></div>
+      ${chart(pr)}<p class="lead">${pr.factors.length ? pr.factors.map(f => `Ex-date ${day(f.ex_date)}: earlier prices multiplied by ${Number(f.factor).toFixed(6)}.`).join(" ") : "No adjustments for this security yet."}</p>`;
+    $("#psel").onchange = e => { PRICE_ISIN = e.target.value; renderTab(); };
+  } else if (TAB === "sources") {
+    const h = await api("/api/sources/health");
+    const s = Object.entries(h.sources || {}), http = Object.entries(h.http || {});
+    p.innerHTML = `<p class="lead">Where announcements come from, and whether each source is answering.</p>
+      ${s.length ? `<table class="grid"><thead><tr><th>Source</th><th>State</th><th>Last checked</th><th class="num">Notices</th><th class="num">Failures in a row</th><th>Last problem</th></tr></thead><tbody>${
+        s.map(([k, v]) => `<tr><td><b>${esc(srcName(k))}</b></td><td><span class="tag ${v.state === "UP" ? "green" : "red"}">${v.state === "UP" ? "answering" : "not answering"}</span></td><td>${stamp(v.last_poll)}</td><td class="num">${num(v.notices)}</td><td class="num">${v.consecutive_failures}</td><td class="lead" style="margin:0">${esc(v.last_error || "")}</td></tr>`).join("")}</tbody></table>`
+        : `<p class="lead">No source has been checked yet.</p>`}
+      ${http.length ? `<h3 style="font-size:15px;margin:18px 0 6px">Connections</h3><table class="grid"><thead><tr><th>Host</th><th class="num">Requests</th><th class="num">Failed</th><th class="num">Retries</th><th class="num">Typical time</th><th>Protection</th></tr></thead><tbody>${
+        http.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${v.requests}</td><td class="num">${v.failed}</td><td class="num">${v.retries}</td><td class="num">${v.p50_ms != null ? num(v.p50_ms, 0) + " ms" : ""}</td>
+          <td><span class="tag ${v.breaker === "closed" ? "green" : "red"}">${v.breaker === "closed" ? "normal" : "paused after repeated failures"}</span></td></tr>`).join("")}</tbody></table>` : ""}`;
+  } else if (TAB === "notify") {
+    const m = await api("/api/messaging"), hooks = (m.webhooks || []).filter(h => h.active);
+    p.innerHTML = `<div class="explain">
+        <div><b>A message at every step</b>When a corporate action is announced, applied, paid, corrected, undone, cancelled, or needs a decision.</div>
+        <div><b>Plain first, detail on demand</b>Each message opens with one sentence, and can show exactly what changed, old value to new.</div>
+        <div><b>Sent where you work</b>Shown here as it happens, and sent to Slack, Teams or any system you connect below.</div>
+        <div><b>Nothing is final</b>Any applied action can be undone from its page, and applied again later.</div></div>
+      <h3 style="font-size:15px;margin:0 0 8px">Send messages to Slack, Teams or another system</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+        <input class="field" id="whurl" style="flex:1;min-width:320px" placeholder="Paste a Slack or Teams incoming-webhook URL" aria-label="Webhook URL">
+        <select class="field" id="whfmt" aria-label="Format"><option value="slack">Slack or Teams message</option><option value="json">Signed JSON for other systems</option></select>
+        <select class="field" id="whsev" aria-label="Which messages"><option value="info">All messages</option><option value="warning">Warnings and problems</option><option value="critical">Only problems</option></select>
+        <button class="btn primary" onclick="addHook()">Connect</button></div>
+      ${hooks.length ? `<table class="grid"><thead><tr><th>Destination</th><th>Format</th><th>Sends</th><th class="num">Delivered</th><th class="num">Retrying</th><th class="num">Failed</th><th></th></tr></thead><tbody>${
+        hooks.map(h => `<tr><td style="max-width:380px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.url)}</td><td>${h.format === "slack" ? "Slack/Teams" : "Signed JSON"}</td>
+          <td>${{info:"all", warning:"warnings and problems", critical:"problems"}[h.min_severity]}</td><td class="num">${h.stats.delivered || 0}</td><td class="num">${h.stats.pending || 0}</td><td class="num">${h.stats.dead || 0}</td>
+          <td style="white-space:nowrap"><button class="btn" onclick="testHook('${h.id}')">Send a test</button> <button class="btn quiet" onclick="showDeliveries('${h.id}')">Delivery log</button> <button class="btn quiet danger" onclick="delHook('${h.id}')">Disconnect</button></td></tr>`).join("")}</tbody></table>`
+        : `<p class="lead">Nothing connected yet. Paste a Slack incoming-webhook URL above, or a free webhook.site address to try it out.</p>`}
+      <div id="dlv"></div>
+      <p class="lead" style="margin-top:14px">Sent so far: ${(m.counts || []).map(c => `${(KIND[c.kind] || [c.kind])[0].toLowerCase()} ${c.n}`).join(", ") || "nothing yet"}.</p>`;
+  }
+}
+function chart(pr) {
+  const s = pr.series; if (s.length < 2) return `<p class="lead">Not enough prices yet.</p>`;
+  const W = 1100, H = 280, L = 70, R = 16, T = 16, B = 30;
+  const ys = s.flatMap(r => [Number(r.close), Number(r.adj_close)]); let lo = Math.min(...ys), hi = Math.max(...ys); const pad = (hi - lo) * .08 || 1; lo -= pad; hi += pad;
+  const x = i => L + i * (W - L - R) / (s.length - 1), y = v => T + (hi - v) * (H - T - B) / (hi - lo);
+  const path = k => s.map((r, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(Number(r[k])).toFixed(1)}`).join("");
+  let g = ""; for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4; g += `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#ECEFF4"/><text x="${L-10}" y="${y(v)+4}" fill="#7D8798" font-size="12" text-anchor="end">${num(v, v < 100 ? 2 : 0)}</text>`; }
+  const ex = pr.factors.map(f => { const i = s.findIndex(r => r.date >= f.ex_date); return i < 0 ? "" : `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${H-B}" stroke="#A86A12" stroke-dasharray="4 4"/><text x="${x(i)+6}" y="${T+12}" fill="#A86A12" font-size="12">ex-date ${shortDay(f.ex_date)}</text>`; }).join("");
+  const lab = [0, Math.floor(s.length / 2), s.length - 1].map(i => `<text x="${x(i)}" y="${H-8}" fill="#7D8798" font-size="12" text-anchor="middle">${shortDay(s[i].date)}</text>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:300px;margin-top:12px" role="img" aria-label="Closing prices, as traded and adjusted">${g}${ex}
+    <path d="${path("close")}" fill="none" stroke="#9AA3B2" stroke-width="1.6"/><path d="${path("adj_close")}" fill="none" stroke="#1F5FBF" stroke-width="2.2"/>${lab}
+    <g font-size="12"><line x1="${L}" x2="${L+22}" y1="${H-B+20}" y2="${H-B+20}" stroke="#9AA3B2" stroke-width="2"/></g></svg>
+    <p class="lead" style="margin:4px 0"><span style="color:#9AA3B2;font-weight:700">━</span> price as traded &nbsp; <span style="color:#1F5FBF;font-weight:700">━</span> adjusted for corporate actions</p>`;
+}
 async function addHook(){ const url = $("#whurl").value.trim(); if (!url) return toast("Paste a webhook URL first");
   const r = await api("/api/webhooks", {method:"POST", body: JSON.stringify({url, format: $("#whfmt").value, min_severity: $("#whsev").value})});
-  alert(`Subscriber ${r.id} added.\n\nSigning secret (shown once, used for X-Corpact-Signature):\n${r.secret}`); renderTab(); }
-async function testHook(id){ await api(`/api/webhooks/${id}/test`, {method:"POST"}); toast("Test message queued"); setTimeout(()=>{ renderTab(); showDeliveries(id); }, 1500); }
-async function delHook(id){ if(!confirm("Remove this subscriber?")) return; await api(`/api/webhooks/${id}`, {method:"DELETE"}); renderTab(); }
+  await ask({title:"Connected", text:`Messages will be sent to this address from now on.${$("#whfmt").value === "json" ? `<br><br>Signing secret, shown only once. Use it to verify the <code>X-Corpact-Signature</code> header:<br><b>${esc(r.secret)}</b>` : ""}`, ok:"Done", cancel:null});
+  renderTab(); }
+async function testHook(id){ await api(`/api/webhooks/${id}/test`, {method:"POST"}); toast("Test message sent"); setTimeout(() => { renderTab().then(() => showDeliveries(id)); }, 1500); }
+async function delHook(id){ if (!await ask({title:"Disconnect this destination?", text:"No more messages will be sent there.", ok:"Disconnect"})) return; await api(`/api/webhooks/${id}`, {method:"DELETE"}); renderTab(); }
 async function showDeliveries(id){ const d = await api(`/api/webhooks/${id}/deliveries`);
-  $("#dlv").innerHTML = `<h3 style="margin:4px 0 8px;font-size:13px;color:var(--muted)">DELIVERY LOG · ${esc(id)}</h3><table><thead><tr><th>Delivery</th><th>Message</th><th>Status</th><th class="num">Attempts</th><th class="num">HTTP</th><th class="num">ms</th><th>Error</th><th>Created</th></tr></thead><tbody>${
-    d.map(x=>`<tr><td class="mono">${esc(x.id)}</td><td>${esc(x.kind)}</td><td><span class="chip ${x.status==="DELIVERED"?"s-COMPLETED":x.status==="DEAD"?"s-EXCEPTION":"s-PENDING_CONFIRMATION"}">${esc(x.status)}</span></td><td class="num">${x.attempts}</td><td class="num">${x.last_status??""}</td><td class="num">${x.last_ms??""}</td><td class="sub">${esc(x.last_error||"")}</td><td class="mono">${esc(x.created_at)}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">No deliveries yet</td></tr>`}</tbody></table>`; }
-async function busy(btn, fn){ document.querySelectorAll("header button").forEach(b=>b.disabled=true);
-  try { await fn(); } finally { document.querySelectorAll("header button").forEach(b=>b.disabled=false); } }
-$("#bToday").onclick = () => busy(this, async()=>{ const r = await api("/api/clock/today",{method:"POST"}); toast(`${r.date}: ${r.ingest.new} new notices, ${r.applied.length} phases applied`); await refresh(); });
-$("#bNext").onclick = () => busy(this, async()=>{ const r = await api("/api/clock/advance",{method:"POST"}); toast(`${r.date}: ${r.ingest.new} new notices, ${r.applied.length} phases applied${r.ops?" · "+r.ops.join("; "):""}`); await refresh(); });
-$("#bPoll").onclick = () => busy(this, async()=>{ toast("Calling NSE…"); const r = await api("/api/live/poll",{method:"POST"});
-  const p = r.bootstrap ? r.bootstrap.poll : r; const err = p && Object.keys(p.ingest.source_errors||{}).length;
-  toast(err ? "NSE unreachable — see Sources & health" : `NSE: ${p.nse_rows} announcements, ${p.ingest.new} new, ${p.phases_applied} phases applied in ${p.ms} ms`); await refresh(); });
-// live push: refresh as soon as the server writes a notification
+  $("#dlv").innerHTML = `<h3 style="font-size:15px;margin:16px 0 6px">Delivery log</h3><table class="grid"><thead><tr><th>Message</th><th>Result</th><th class="num">Attempts</th><th>Response</th><th>Sent</th></tr></thead><tbody>${
+    d.map(x => `<tr><td>${esc((KIND[x.kind] || [x.kind])[0])}</td><td><span class="tag ${x.status === "DELIVERED" ? "green" : x.status === "DEAD" ? "red" : "amber"}">${{DELIVERED:"delivered", DEAD:"gave up", RETRYING:"retrying", PENDING:"queued"}[x.status]}</span></td>
+      <td class="num">${x.attempts}</td><td class="lead" style="margin:0">${esc(x.last_status ? "HTTP " + x.last_status : x.last_error || "")}</td><td>${stamp(x.created_at)}</td></tr>`).join("") || `<tr><td colspan="5">No deliveries yet.</td></tr>`}</tbody></table>`; }
+
+// ===================================================================== live updates
 try { const es = new EventSource("/api/stream"); let t = null;
-  es.addEventListener("notification", () => { clearTimeout(t); t = setTimeout(refresh, 250); }); } catch (e) {}
-$("#bReset").onclick = () => busy(this, async()=>{ if(!confirm("Reset demo data?")) return; await api("/api/demo/reset",{method:"POST"}); await refresh(); });
-document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { document.querySelectorAll("#tabs button").forEach(x=>x.classList.remove("on")); b.classList.add("on"); TAB = b.dataset.t; renderTab(); });
-document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+  es.addEventListener("notification", () => { clearTimeout(t); t = setTimeout(refresh, 300); }); } catch (e) {}
 refresh();
 </script>
 </body>

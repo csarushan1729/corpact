@@ -13,7 +13,7 @@ class RightsIssueHandler(Handler):
     types = (CAType.RIGHTS_ISSUE,)
 
     def headline(self, ev, repo):
-        return f"rights {ev.terms.get('ratio_new')}:{ev.terms.get('ratio_old')} @ {ev.terms.get('subscription_price')}"
+        return f"rights issue {ev.terms.get('ratio_new')}:{ev.terms.get('ratio_old')} at ₹{ev.terms.get('subscription_price')}"
 
     def plan(self, rec, repo, ev, phase):
         sec = self.need_security(repo, ev.isin)
@@ -66,7 +66,7 @@ class SpinOffHandler(Handler):
     types = (CAType.SPIN_OFF,)
 
     def headline(self, ev, repo):
-        return f"demerger → {ev.terms.get('new_symbol')} {ev.terms.get('ratio_new')}:{ev.terms.get('ratio_old')}"
+        return f"demerger of {ev.terms.get('new_symbol')} ({ev.terms.get('ratio_new')} for every {ev.terms.get('ratio_old')})"
 
     def plan(self, rec, repo, ev, phase):
         parent = self.need_security(repo, ev.isin)
@@ -148,8 +148,9 @@ class MergerHandler(Handler):
     def headline(self, ev, repo):
         acq = repo.security(ev.terms.get("acquirer_isin", "")) or {}
         cash = ev.terms.get("cash_per_share")
-        s = f"merges into {acq.get('symbol', ev.terms.get('acquirer_isin'))} {ev.terms.get('ratio_new')}:{ev.terms.get('ratio_old')}"
-        return s + (f" + {cash} cash/sh" if cash and D(cash) else "")
+        s = (f"merger into {acq.get('name') or acq.get('symbol', ev.terms.get('acquirer_isin'))} "
+             f"({ev.terms.get('ratio_new')} for every {ev.terms.get('ratio_old')})")
+        return s + (f" plus ₹{cash} cash per share" if cash and D(cash) else "")
 
     def plan(self, rec, repo, ev, phase):
         tgt = self.need_security(repo, ev.isin)
@@ -226,7 +227,7 @@ class SymbolChangeHandler(Handler):
     types = (CAType.SYMBOL_CHANGE,)
 
     def headline(self, ev, repo):
-        return f"symbol → {ev.terms.get('new_symbol')}"
+        return f"ticker change to {ev.terms.get('new_symbol')}"
 
     def plan(self, rec, repo, ev, phase):
         sec = self.need_security(repo, ev.isin)
