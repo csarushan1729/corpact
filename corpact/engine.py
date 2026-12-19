@@ -107,11 +107,11 @@ class Engine:
         return f"{sym} · {head}" + (f" · {suffix}" if suffix else "")
 
     def _dates(self, ev: Event) -> str:
-        parts = [f"ex {ev.ex_date}"]
-        if ev.record_date:
-            parts.append(f"record {ev.record_date}")
-        if ev.pay_date:
-            parts.append(f"pay {ev.pay_date}")
+        parts = [f"ex-date {self._d(ev.ex_date)}"]
+        if ev.record_date and ev.record_date != ev.ex_date:
+            parts.append(f"record date {self._d(ev.record_date)}")
+        if ev.pay_date and ev.pay_date != ev.ex_date:
+            parts.append(f"payment {self._d(ev.pay_date)}")
         return ", ".join(parts)
 
     def _sources(self, ev: Event) -> list[str]:
@@ -239,15 +239,17 @@ class Engine:
         if tr.new_status == Status.EXCEPTION:
             if tr.old_status == Status.EXCEPTION and not tr.terms_changed and not tr.conflicts:
                 return
-            happened = [f"{LABELS[ev.type]} for {ev.isin}, {self._dates(ev)}. Sources: {', '.join(tr.sources)}."]
+            happened = [f"{LABELS[ev.type]} for {self.who(ev)[0]}, ex-date {self._d(ev.ex_date)}. "
+                        f"Reported by {' and '.join(source_name(x) for x in tr.sources)}."]
             impact = []
             for c in tr.conflicts:
-                impact.append(f"Conflict on '{c['field']}': " + ", ".join(f"{s} says {v}" for s, v in c["values"].items()))
+                impact.append(f"They disagree on the {c['field'].replace('_', ' ')}: "
+                              + "; ".join(f"{source_name(s_)} says {self._val(c['field'], v)}" for s_, v in c["values"].items()) + ".")
             if tr.missing:
-                impact.append(f"Missing required fields: {', '.join(tr.missing)}")
-            impact.append("Held: NOT applied to positions, prices or orders.")
+                impact.append(f"Missing: {', '.join(tr.missing)}.")
+            impact.append("On hold: holdings, prices and orders are not touched until this is resolved.")
             if tr.was_applied:
-                impact.append("Previously applied version stays in place until resolved.")
+                impact.append("The version applied earlier stays in place until then.")
             co, act = self.who(ev)
             if tr.conflicts:
                 c = tr.conflicts[0]
@@ -286,7 +288,7 @@ class Engine:
             self.notifier.send(Notification(
                 kind="ANNOUNCED" if tr.new_status == Status.CONFIRMED else "PENDING", severity="info",
                 event_id=ev.event_id, title=self._title(ev, status), summary=summ,
-                happened=[f"{src} announced {LABELS[ev.type].lower()} for {ev.isin}: {self._dates(ev)}."],
+                happened=[f"{source_name(src)} announced a {LABELS[ev.type].lower()} for {self.who(ev)[0]} ({ev.isin}): {self._dates(ev)}."],
                 impact=[impact]))
             return
         if tr.old_status == Status.ON_HOLD and tr.new_status == Status.CONFIRMED:
@@ -303,7 +305,7 @@ class Engine:
                 happened = [self._decision_text(ev)] + diff
                 title = self._title(ev, "decision recorded")
             else:
-                happened = [f"Confirmed by {src}. Sources: {', '.join(tr.sources)}."] + diff + tr.warnings
+                happened = [f"Confirmed by {source_name(src)}. Reported by {' and '.join(source_name(x) for x in tr.sources)}."] + diff
                 title = self._title(ev, "confirmed")
             co, act = self.who(ev)
             summ = (f"Decision recorded: {co}'s {act} uses {source_name((ev.resolution or {}).get('source') or '')}'s "
@@ -485,8 +487,11 @@ class Engine:
         sym, head = self.describe(ev)
         flags = [f["text"] for f in ev.flags if f.get("type") == "warning"]
         happened = [f"{sec.get('name', ev.isin)} ({ev.isin}): {head}.",
-                    f"{self._dates(ev)}. Golden record v{ev.version} from {', '.join(self._sources(ev))}."]
-        happened += [f"Note: {w}" for w in flags]
+                    f"{self._dates(ev)}. Terms from {' and '.join(source_name(x) for x in self._sources(ev))}."]
+        if (ev.resolution or {}).get("source"):
+            happened.append(f"Figures chosen by you: {source_name(ev.resolution['source'])}.")
+        elif flags:
+            happened.append("Where sources differed, the official source's figures were used.")
         if late:
             due = dict(HANDLERS[ev.type].phases(ev))[phase]
             happened.append(f"Applied LATE: was due {due}, processed {self.today()}.")
