@@ -92,6 +92,7 @@ class WebhookDispatcher(Channel):
         if not self.conn.execute("SELECT 1 FROM webhooks WHERE id=? AND active=1", (wid,)).fetchone():
             raise KeyError(wid)
         n = Notification(kind="TEST", severity="info", title="corpact test message",
+                         summary="Test message: corporate-action notifications will arrive here.",
                          happened=["This is a test delivery from corpact."],
                          impact=["If you can read this, corporate-action messages will arrive here."],
                          fixed={"Example": ["RELIANCE bonus 1:1: ALPHA_FUND 1,000 → 2,000 sh"]})
@@ -118,7 +119,7 @@ class WebhookDispatcher(Channel):
         if fmt == "slack":
             return json.dumps({"text": "```\n" + n.text(max_lines=10) + "\n```"}, ensure_ascii=False)
         return json.dumps({"id": getattr(n, "id", None), "kind": n.kind, "severity": n.severity,
-                           "event_id": n.event_id, "title": n.title, "happened": n.happened, "impact": n.impact,
+                           "event_id": n.event_id, "title": n.title, "summary": n.summary, "happened": n.happened, "impact": n.impact,
                            "fixed": n.fixed, "checks": n.checks, "action_needed": n.action_needed, "at": n.at},
                           ensure_ascii=False)
 

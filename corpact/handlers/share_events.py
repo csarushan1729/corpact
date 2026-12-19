@@ -38,7 +38,7 @@ class ShareDistributionHandler(Handler):
 
     def headline(self, ev, repo):
         n, o = ev.terms.get("ratio_new"), ev.terms.get("ratio_old")
-        word = {CAType.BONUS_ISSUE: "bonus", CAType.STOCK_DIVIDEND: "stock dividend",
+        word = {CAType.BONUS_ISSUE: "bonus issue", CAType.STOCK_DIVIDEND: "stock dividend",
                 CAType.STOCK_SPLIT: "split", CAType.REVERSE_SPLIT: "consolidation"}[ev.type]
         return f"{word} {n}:{o}"
 

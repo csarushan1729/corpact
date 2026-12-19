@@ -33,9 +33,14 @@ class Notification:
     action_needed: list[str] = field(default_factory=list)
     at: str = field(default_factory=now_iso)
     id: int | None = None
+    summary: str = ""                      # one plain sentence; the headline people read first
+    run_id: str | None = None              # links the message to the exact journal rows it describes
+    meta: dict = field(default_factory=dict)   # technical context (latency, versions) kept out of the prose
 
     def text(self, max_lines: int = 8) -> str:
         out = [f"{ICON.get(self.kind, '•')} [{self.kind}] {self.title}"]
+        if self.summary:
+            out.append(self.summary)
         if self.happened:
             out.append("WHAT HAPPENED")
             out += [f"  {h}" for h in self.happened]
@@ -106,10 +111,12 @@ class WebhookChannel(Channel):
 
 
 class Notifier:
-    def __init__(self, conn, channels: list[Channel] | None = None):
-        self.conn, self.channels = conn, channels or []
+    def __init__(self, conn, channels: list[Channel] | None = None, clock=None):
+        self.conn, self.channels, self.clock = conn, channels or [], clock
 
     def send(self, n: Notification) -> Notification:
+        if self.clock and "business_date" not in n.meta:
+            n.meta["business_date"] = self.clock()          # the (possibly simulated) date it happened on
         cur = self.conn.execute(
             "INSERT INTO notifications(event_id, kind, severity, title, body, details, at) VALUES(?,?,?,?,?,?,?)",
             (n.event_id, n.kind, n.severity, n.title, n.text(max_lines=10_000), json.dumps(asdict(n)), n.at))

@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .app import build, build_live, next_business_day, step
+from .describe import SOURCE_NAMES, Describer
 from .models import CAType, Function, Notice, Tier
 from .seed import seed
 
@@ -118,6 +119,7 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
     @app.get("/api/state")
     def state():
         return {"mode": mode, "clock": engine.today().isoformat(), "api_key_required": bool(api_key),
+                "source_names": SOURCE_NAMES,
                 "counts": {r["status"]: r["n"] for r in repo.rows("SELECT status, count(*) n FROM events GROUP BY status")},
                 "journal_rows": repo.one("SELECT count(*) n FROM journal")["n"],
                 "notices": repo.one("SELECT count(*) n FROM notices")["n"]}
@@ -140,6 +142,27 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
         for n in notes:
             n["details"] = json.loads(n["details"])
         return {"event": event_out(r), "notices": notices, "journal": journal, "notifications": notes}
+
+    @app.get("/api/events/{event_id}/changes")
+    def event_changes(event_id: str):
+        """What this event changed and still stands (undone changes excluded), as before → after rows."""
+        rows = repo.rows("SELECT * FROM journal WHERE event_id=? AND reversed_by IS NULL ORDER BY id", event_id)
+        return Describer(repo).rows(rows)
+
+    @app.get("/api/notifications/{nid}/changes")
+    def notification_changes(nid: int):
+        """The exact rows a message is about: what a run applied, or what an undo restored."""
+        n = repo.one("SELECT details FROM notifications WHERE id=?", nid)
+        if not n:
+            raise HTTPException(404, "no such message")
+        det = json.loads(n["details"])
+        run = det.get("run_id")
+        if not run:
+            return {"groups": [], "total": 0}
+        if det["kind"] == "REVERSED":
+            rows = repo.rows("SELECT * FROM journal WHERE reversed_by=? ORDER BY id", run)
+            return Describer(repo).rows(rows, restored=True)
+        return Describer(repo).rows(repo.rows("SELECT * FROM journal WHERE run_id=? ORDER BY id", run))
 
     @app.post("/api/events/{event_id}/preview")
     def preview(event_id: str):

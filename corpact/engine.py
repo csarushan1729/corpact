@@ -27,6 +27,7 @@ from .db import Repo, now_iso
 from .golden import Transition, link_notice, recompute, store_notice
 from .handlers import HANDLERS, PlanError
 from .ledger import Recorder, StaleStateError, reverse_changes
+from .describe import source_name
 from .models import LABELS, REQUIRED_TERMS, CAType, Event, Notice, Status
 from .money import D
 from .notify import Notification, Notifier
@@ -49,6 +50,7 @@ class PhaseResult:
     error: str | None = None
     n_changes: int = 0
     timings_ms: dict = field(default_factory=dict)
+    rows: dict = field(default_factory=dict)          # structured before → after (preview only)
 
 
 class Engine:
@@ -57,6 +59,7 @@ class Engine:
         self.repo = Repo(conn)
         self.sources = sources or []
         self.notifier = notifier or Notifier(conn)
+        self.notifier.clock = lambda: self.today().isoformat()
         self.lock = threading.RLock()
 
     # ------------------------------------------------------------------ clock
@@ -93,6 +96,11 @@ class Engine:
         except Exception:                                  # noqa: BLE001 - incomplete terms
             head = ev.label
         return sym, head
+
+    def who(self, ev: Event) -> tuple[str, str]:
+        """(company, action) in plain words, e.g. ("Reliance Industries Ltd", "bonus 1:1")."""
+        sec = self.repo.security(ev.isin) or {}
+        return sec.get("name") or ev.isin, self.describe(ev)[1]
 
     def _title(self, ev: Event, suffix: str = "") -> str:
         sym, head = self.describe(ev)
@@ -143,6 +151,7 @@ class Engine:
             if state == "DOWN":
                 self.notifier.send(Notification(
                     kind="SOURCE_DOWN", severity="critical", title=f"{name} unreachable",
+                    summary=f"{source_name(name)} can't be reached; retrying automatically. Other sources keep working.",
                     happened=[errors[0]],
                     impact=["Announcements from this source are not being received. Events already confirmed by "
                             "other sources still process; events that depend on this source will wait."],
@@ -151,6 +160,7 @@ class Engine:
             elif prev:
                 self.notifier.send(Notification(kind="SOURCE_RECOVERED", severity="info",
                                                 title=f"{name} reachable again",
+                                                summary=f"{source_name(name)} is reachable again.",
                                                 happened=[f"Polled in {ms:.0f} ms, {n} notices."]))
 
     def source_states(self) -> dict:
@@ -182,6 +192,9 @@ class Engine:
         raw = n.raw if len(n.raw) < 300 else n.raw[:300] + "…"
         self.notifier.send(Notification(
             kind="UNPARSED", severity="warning", title=f"{n.source}: could not interpret notice {n.source_ref}",
+            summary=(f"{source_name(n.source)} sent a voluntary event ({n.symbol or n.isin}) that needs holder "
+                     f"elections, so it was not applied automatically." if "voluntary" in (n.parse_error or "") else
+                     f"Couldn't read a notice from {source_name(n.source)}: {n.parse_error}. Nothing was applied."),
             happened=[f"Received {n.received_at}: {raw}"], impact=[f"Not applied. Reason: {n.parse_error}"],
             action_needed=["Open an election workflow for holders (voluntary event)." if "voluntary" in (n.parse_error or "")
                            else "Review the source document; add the security / mapping, or reject the notice."]))
@@ -195,22 +208,32 @@ class Engine:
             src = src if n is not None else "ops (changed decision)"
             old_ev = replace(ev, version=max(ev.version - 1, 0), terms={k: v for k, v in tr.old_golden.items()
                                         if k not in ("ex_date", "record_date", "pay_date")})
-            self._reverse(ev, f"event {why} by {src} after processing", new_status=tr.new_status, title_ev=old_ev)
+            self._reverse(ev, f"Event {why} by {source_name(src) if n else 'you (changed decision)'} after it was applied",
+                          new_status=tr.new_status, title_ev=old_ev)
             if tr.new_status == Status.CONFIRMED:
                 self.notifier.send(Notification(
                     kind="AMENDED", severity="warning", event_id=ev.event_id, title=self._title(ev, f"amended → v{ev.version}"),
-                    happened=[f"{src} amended the event after it had been processed."] + diff + tr.warnings,
+                    summary=(f"You changed the decision on {self.who(ev)[0]}'s {self.who(ev)[1]} after it was applied: "
+                             f"the old version was undone and the new one is applied now." if n is None else
+                             f"{source_name(src)} corrected {self.who(ev)[0]}'s {self.who(ev)[1]} after it was applied"
+                             + (f" ({self._diff_words(tr)})" if tr.amended_fields else "")
+                             + ": the old version was undone and the corrected one is applied now."),
+                    happened=[f"{source_name(src) if n else 'You'} amended the event after it had been processed."] + diff + tr.warnings,
                     impact=["Previous processing was reversed from the journal; the amended terms are re-applied now."]))
                 self.run(only=ev.event_id)
             else:
                 self.notifier.send(Notification(
                     kind="CANCELLED", severity="warning", event_id=ev.event_id, title=self._title(ev, "cancelled"),
+                    summary=f"{source_name(src)} cancelled {self.who(ev)[0]}'s {self.who(ev)[1]} after it was applied; "
+                            f"every change was undone.",
                     happened=[f"{src} cancelled the event after it had been processed."],
                     impact=["All changes made for this event were reversed."]))
             return
         if tr.new_status == Status.CANCELLED and tr.old_status != Status.CANCELLED:
             self.notifier.send(Notification(kind="CANCELLED", severity="info", event_id=ev.event_id,
                                             title=self._title(ev, "cancelled"),
+                                            summary=f"{source_name(src)} cancelled {self.who(ev)[0]}'s "
+                                                    f"{self.who(ev)[1]} before it applied. Nothing to undo.",
                                             happened=[f"Cancelled by {src} before processing; nothing to undo."]))
             return
         if tr.new_status == Status.EXCEPTION:
@@ -225,9 +248,16 @@ class Engine:
             impact.append("Held: NOT applied to positions, prices or orders.")
             if tr.was_applied:
                 impact.append("Previously applied version stays in place until resolved.")
+            co, act = self.who(ev)
+            if tr.conflicts:
+                c = tr.conflicts[0]
+                says = " and ".join(f"{source_name(s_)} says {self._val(c['field'], v)}" for s_, v in c["values"].items())
+                summ = f"Sources disagree on {co}'s {LABELS[ev.type].lower()}: {says}. Nothing is applied until you decide."
+            else:
+                summ = f"{co}'s {LABELS[ev.type].lower()} is missing {', '.join(tr.missing)}; it is on hold."
             self.notifier.send(Notification(
                 kind="EXCEPTION", severity="critical", event_id=ev.event_id, title=self._title(ev, "needs review"),
-                happened=happened, impact=impact,
+                summary=summ, happened=happened, impact=impact,
                 action_needed=["Open the event and choose which source is correct (or enter the right value). "
                                "Nothing is applied until you decide."]))
             return
@@ -243,15 +273,26 @@ class Engine:
                 status = "awaiting a second source"
                 impact = ("Single secondary source: will not be applied until confirmed by a primary source "
                           "or a second vendor.")
+            co, act = self.who(ev)
+            if tr.new_status == Status.CONFIRMED:
+                summ = (f"{source_name(src)} announced {co}'s {act}. It is trusted and will apply automatically on "
+                        f"{self._d(ev.ex_date)}.")
+            elif tr.missing:
+                summ = (f"{source_name(src)} announced a {LABELS[ev.type].lower()} for {co}, without the full terms. "
+                        f"Waiting for the details from another source.")
+            else:
+                summ = (f"{source_name(src)} announced {co}'s {act}. A single data vendor isn't enough on its own, "
+                        f"so it waits for confirmation.")
             self.notifier.send(Notification(
                 kind="ANNOUNCED" if tr.new_status == Status.CONFIRMED else "PENDING", severity="info",
-                event_id=ev.event_id, title=self._title(ev, status),
+                event_id=ev.event_id, title=self._title(ev, status), summary=summ,
                 happened=[f"{src} announced {LABELS[ev.type].lower()} for {ev.isin}: {self._dates(ev)}."],
                 impact=[impact]))
             return
         if tr.old_status == Status.ON_HOLD and tr.new_status == Status.CONFIRMED:
             self.notifier.send(Notification(
                 kind="ANNOUNCED", severity="info", event_id=ev.event_id, title=self._title(ev, "hold lifted"),
+                summary=f"You re-applied {self.who(ev)[0]}'s {self.who(ev)[1]}.",
                 happened=[f"A person released the manual hold ({(ev.resolution or {}).get('note') or 'no note'})."],
                 impact=["Re-applying now from the current golden record; a fresh APPLIED message follows."]))
             return
@@ -264,17 +305,42 @@ class Engine:
             else:
                 happened = [f"Confirmed by {src}. Sources: {', '.join(tr.sources)}."] + diff + tr.warnings
                 title = self._title(ev, "confirmed")
+            co, act = self.who(ev)
+            summ = (f"Decision recorded: {co}'s {act} uses {source_name((ev.resolution or {}).get('source') or '')}'s "
+                    f"values. {self._when_text(ev)}" if n is None else
+                    f"{source_name(src)} confirmed {co}'s {act}. {self._when_text(ev)}")
             self.notifier.send(Notification(
-                kind="ANNOUNCED", severity="info", event_id=ev.event_id, title=title,
+                kind="ANNOUNCED", severity="info", event_id=ev.event_id, title=title, summary=summ,
                 happened=happened, impact=[self._when_text(ev)]))
             return
         if tr.terms_changed:
             self.notifier.send(Notification(
                 kind="AMENDED", severity="info", event_id=ev.event_id,
                 title=self._title(ev, "decision changed" if n is None else f"amended → v{ev.version}"),
+                summary=(f"Decision changed: {self.who(ev)[0]}'s {self.who(ev)[1]} now uses "
+                         f"{source_name((ev.resolution or {}).get('source') or '')}'s values. {self._when_text(ev)}"
+                         if n is None else
+                         f"{source_name(src)} corrected {self.who(ev)[0]}'s {LABELS[ev.type].lower()}"
+                         + (f" ({self._diff_words(tr)})" if tr.amended_fields else "") + f". {self._when_text(ev)}"),
                 happened=([self._decision_text(ev)] if n is None else [f"{src} amended the event before processing."])
                 + diff + ([] if n is None else tr.warnings),
                 impact=[self._when_text(ev)]))
+
+    @staticmethod
+    def _d(iso: str | None) -> str:
+        if not iso:
+            return "—"
+        d = date.fromisoformat(iso)
+        return f"{d.day} {d:%b %Y}"                      # portable (no %-d on Windows)
+
+    @staticmethod
+    def _val(field: str, v) -> str:
+        return f"₹{v}" if field in ("amount", "subscription_price", "cash_per_share", "child_ref_price") else str(v)
+
+    def _diff_words(self, tr) -> str:
+        names = {"amount": "amount", "ex_date": "ex-date", "pay_date": "payment date", "record_date": "record date"}
+        return "; ".join(f"{names.get(k, k.replace('_', ' '))} {self._val(k, tr.old_golden.get(k))} → "
+                         f"{self._val(k, tr.new_golden.get(k))}" for k in tr.amended_fields)
 
     def _decision_text(self, ev: Event) -> str:
         r = ev.resolution or {}
@@ -290,9 +356,9 @@ class Engine:
             return "Already fully applied."
         p, d = todo[0]
         if d and d <= today:
-            return f"Its {PHASE_NAME[p]} date ({d}) has arrived: applying now."
-        more = f", then {PHASE_NAME[todo[1][0]]} on {todo[1][1]}" if len(todo) > 1 else ""
-        return f"Nothing changes yet. It will be applied automatically: {PHASE_NAME[p]} on {d}{more}."
+            return f"Its {PHASE_NAME[p]} date ({self._d(d)}) has arrived, so it applies now."
+        more = f", then {PHASE_NAME[todo[1][0]]} on {self._d(todo[1][1])}" if len(todo) > 1 else ""
+        return f"Nothing changes yet: {PHASE_NAME[p]} runs automatically on {self._d(d)}{more}."
 
     # ------------------------------------------------------------------ processing
     def run(self, as_of: date | None = None, only: str | None = None) -> list[PhaseResult]:
@@ -332,6 +398,9 @@ class Engine:
                 else "still in EXCEPTION"
             self.notifier.send(Notification(
                 kind="EXCEPTION", severity="critical", event_id=ev.event_id, title=self._title(ev, "ex-date reached, NOT applied"),
+                summary=(f"{self.who(ev)[0]}'s {self.who(ev)[1]} reached its ex-date ({self._d(ev.ex_date)}) but "
+                         + ("is still unconfirmed" if s["status"] == Status.PENDING_CONFIRMATION else "still needs your decision")
+                         + ". Holdings and prices are not adjusted yet."),
                 happened=[f"Ex-date {ev.ex_date} has arrived but the event is {why}."],
                 impact=[f"{len(self.repo.positions(ev.isin))} positions, {len(self.repo.open_orders(ev.isin))} open orders "
                         "and the price history are unadjusted and may be wrong until this is resolved."],
@@ -355,6 +424,8 @@ class Engine:
             res.impacts = rec.impact_report()
             if dry_run:
                 res.changes = [c.to_dict() for c in rec.changes[:500]]     # a sample, for preview
+                from .describe import Describer                              # format before rollback
+                res.rows = Describer(self.repo).rows([c.to_dict() for c in rec.changes])
             failed = [c for c in checks if not c.passed]
             if failed:
                 res.error = "verification failed: " + "; ".join(c.name for c in failed)
@@ -401,6 +472,8 @@ class Engine:
             self.notifier.send(Notification(
                 kind="EXCEPTION", severity="critical", event_id=ev.event_id,
                 title=self._title(ev, f"{PHASE_NAME[phase]} FAILED, rolled back"),
+                summary=(f"Couldn't apply {self.who(ev)[0]}'s {self.who(ev)[1]}: {res.error}. Nothing was changed; "
+                         f"fix the data and it will retry."),
                 happened=[f"{LABELS[ev.type]} for {ev.isin} ({self._dates(ev)})."],
                 impact=[res.error or "unknown error", "Nothing was changed (transaction rolled back)."],
                 checks=res.checks,
@@ -417,13 +490,33 @@ class Engine:
         if late:
             due = dict(HANDLERS[ev.type].phases(ev))[phase]
             happened.append(f"Applied LATE: was due {due}, processed {self.today()}.")
-        impact = [f"{n:,} {FRIENDLY.get(t, t)}{'s' if n != 1 else ''}" for t, n in rec.touched().items()]
+        touched = rec.touched()
+        impact = [f"{n:,} {FRIENDLY.get(t, t)}{'s' if n != 1 else ''}" for t, n in touched.items()]
+        co, act = self.who(ev)
+        ok = sum(1 for c in res.checks if c["passed"])
+        if phase == "PAY":
+            paid = self.repo.one("SELECT count(*) n, COALESCE(sum(CAST(net AS REAL)), 0) s FROM entitlements "
+                                 "WHERE event_id=? AND status='PAID'", ev.event_id)
+            summ = f"Paid {co}'s {act}: ₹{paid['s']:,.2f} credited to {paid['n']} account{'s' if paid['n'] != 1 else ''}."
+        else:
+            words = {"positions": "holding", "orders": "open order", "entitlements": "dividend entitlement",
+                     "cash": "cash balance"}
+            parts = [f"{touched[t]:,} {words[t]}{'s' if touched[t] != 1 else ''}"
+                     for t in ("positions", "entitlements", "cash", "orders") if t in touched]
+            if "price_factors" in touched:
+                parts.append("the price history")
+            if "securities" in touched:
+                parts.append("the security master")
+            summ = f"Applied {co}'s {act}: updated " + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1
+                                                          else parts[0] if parts else "nothing (no holders)") + "."
+        summ += f" {ok} of {len(res.checks)} checks passed." if res.checks else ""
+        if late:
+            summ += f" Applied late: it was due {self._d(dict(HANDLERS[ev.type].phases(ev))[phase])}."
         self.notifier.send(Notification(
             kind="APPLIED", severity="warning" if late or flags else "info", event_id=ev.event_id,
-            title=self._title(ev, PHASE_NAME[phase] + f" ({rec.n_changes:,} changes in "
-                                                      f"{res.timings_ms.get('total', 0):,.0f} ms, run {run_id})"),
-            happened=happened, impact=["Touched: " + ", ".join(impact) if impact else "No holdings affected.",
-                                       "Latency: " + ", ".join(f"{k} {v:,.1f} ms" for k, v in res.timings_ms.items())],
+            title=self._title(ev, PHASE_NAME[phase]), summary=summ, run_id=run_id,
+            meta={"phase": phase, "changes": rec.n_changes, "timings_ms": res.timings_ms, "version": ev.version},
+            happened=happened, impact=["Touched: " + ", ".join(impact) if impact else "No holdings affected."],
             fixed=res.impacts, checks=res.checks))
 
     # ------------------------------------------------------------------ reversal / resolution
@@ -446,9 +539,17 @@ class Engine:
         if warnings:
             undone["Needs review (state moved on since the event)"] = warnings[:25]
         touched = ", ".join(k.lower() for k in undone if not k.startswith("Needs"))
+        co, act = self.who(title_ev or ev)
+        if reason.startswith("Undone by a person"):
+            summ = f"You undid {co}'s {act}: all {n_changes:,} changes were restored. It stays on hold until you re-apply it."
+        else:
+            summ = f"Undid {co}'s {act} ({n_changes:,} changes restored) because the event was " + \
+                   ("cancelled." if new_status == Status.CANCELLED else "corrected after it was applied.")
+        if warnings:
+            summ += f" {len(warnings)} item(s) need review: they changed after the event."
         self.notifier.send(Notification(
-            kind="REVERSED", severity="warning", event_id=ev.event_id,
-            title=self._title(title_ev or ev, f"undone ({n_changes:,} changes restored, {run_id})"),
+            kind="REVERSED", severity="warning", event_id=ev.event_id, summary=summ, run_id=run_id,
+            title=self._title(title_ev or ev, "undone"),
             happened=[reason, f"Every change this event made was replayed backwards from the journal "
                               f"(version v{(title_ev or ev).version})."],
             impact=[f"Restored {n_changes:,} field-level changes across {touched}.",
