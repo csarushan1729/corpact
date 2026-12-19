@@ -25,7 +25,7 @@ def test_warmup_cookie_then_api(tmp_path):
     fake = FakeNse(AS_OF)
     src = NseCorporateActionsApi(client(fake, tmp_path))
     rows = src.fetch_raw(AS_OF)
-    assert len(rows) == 6
+    assert len(rows) == 7
     assert fake.calls[:3] == ["www.nseindia.com/", "www.nseindia.com/companies-listing/corporate-filings-actions",
                               "www.nseindia.com/api/corporates-corporateActions"]
 
@@ -47,7 +47,7 @@ def test_reauth_on_401_when_cookie_expires(tmp_path):
     src = NseCorporateActionsApi(c)
     src.fetch_raw(AS_OF)
     c.client.cookies.clear()                            # session expired
-    assert len(src.fetch_raw(AS_OF)) == 6
+    assert len(src.fetch_raw(AS_OF)) == 7
     assert fake.calls.count("www.nseindia.com/") == 2   # warmed up again
 
 
@@ -163,3 +163,35 @@ def test_rate_limiter_spaces_requests():
     for _ in range(6):
         b.take()
     assert time.perf_counter() - t0 >= 0.18              # 2 burst + 4 at 20/s
+
+
+def test_security_outside_our_universe_is_recorded_not_flagged(tmp_path):
+    fake = FakeNse(AS_OF)
+    engine, runner = build_live(":memory:", client=client(fake, tmp_path))
+    runner.bootstrap(AS_OF)
+    ev = engine.repo.one("SELECT * FROM events WHERE isin='INE999Z01011'")
+    assert ev["status"] == "NOT_HELD"
+    n = engine.repo.one("SELECT * FROM notifications WHERE event_id=? ORDER BY id DESC", ev["event_id"])
+    assert n["kind"] == "NOT_HELD" and "SMECO" in n["title"] and "Nothing to do" in n["body"]
+    assert not engine.repo.rows("SELECT * FROM notifications WHERE kind='EXCEPTION' AND event_id=?", ev["event_id"])
+
+
+def test_failed_apply_can_be_retried_after_data_is_fixed(tmp_path):
+    from conftest import notice
+    from corpact.db import connect
+    from corpact.engine import Engine
+    from corpact.notify import Notifier
+    from corpact.seed import seed
+    conn = connect(":memory:")
+    seed(conn)
+    e = Engine(conn, [], Notifier(conn))
+    conn.execute("DELETE FROM prices WHERE isin='INE883A01011'")
+    e.submit(notice(terms={"ratio_new": "10", "ratio_old": "1"}))
+    e.set_clock(date(2026, 12, 23))
+    e.run()
+    eid = e.repo.one("SELECT event_id FROM events")["event_id"]
+    assert e.event(eid).status == "EXCEPTION"
+    summ = e.repo.one("SELECT details FROM notifications WHERE kind='EXCEPTION'")["details"]
+    assert "PlanError" not in summ.split('"summary"')[1][:200]           # plain words, no exception class
+    conn.execute("INSERT INTO prices VALUES('INE883A01011','2026-12-22','141000')")
+    assert e.retry(eid) == "COMPLETED"

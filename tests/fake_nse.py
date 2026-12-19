@@ -42,6 +42,8 @@ def ca_rows(as_of: date) -> list[dict]:
             "INE883A01011"),
         row("HDFCBANK", "Annual General Meeting", d(5), "1", "INE040A01034"),               # not a CA
         row("TCS", "Buy Back", d(7), "1", "INE467B01029"),                                  # voluntary
+        row("SMECO", "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share", d(-5), "10",
+            "INE999Z01011"),                                                                # not in our master (SME)
     ]
 
 

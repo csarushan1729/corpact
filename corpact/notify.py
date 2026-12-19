@@ -16,7 +16,7 @@ from .db import now_iso
 
 log = logging.getLogger("corpact.notify")
 
-ICON = {"TEST": "🧪", "APPLIED": "✅", "PHASE_APPLIED": "✅", "AMENDED": "✏️", "REVERSED": "↩️", "CANCELLED": "🚫",
+ICON = {"TEST": "🧪", "NOT_HELD": "📁", "APPLIED": "✅", "PHASE_APPLIED": "✅", "AMENDED": "✏️", "REVERSED": "↩️", "CANCELLED": "🚫",
         "EXCEPTION": "⚠️", "SOURCE_DOWN": "🔌", "SOURCE_RECOVERED": "🔌", "ANNOUNCED": "📣", "PENDING": "⏳", "UNPARSED": "❓", "INFO": "ℹ️"}
 
 
