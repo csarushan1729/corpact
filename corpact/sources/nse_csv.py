@@ -51,8 +51,23 @@ def _date(s: str) -> str | None:
     raise ValueError(f"bad date {s!r}")
 
 
+DIV_ALL = re.compile(rf"(special|interim|final)?\s*dividend\s*-?\s*{RS}{NUM}", re.I)
+
+
 def parse_purpose(purpose: str, face_value: str | None) -> tuple[str | None, dict]:
-    """Returns (ca_type, terms) or (None, {}) if unrecognised."""
+    """Returns (ca_type, terms) or (None, {}) if unrecognised.
+
+    Real NSE subjects combine things: "Annual General Meeting/Dividend - Rs 2 Per Share",
+    "Interim Dividend - Rs 5 Per Share/Special Dividend - Rs 10 Per Share". Corporate-action
+    patterns are tried first; several dividends on one line are summed (same ex-date)."""
+    divs = DIV_ALL.findall(purpose)
+    if len(divs) > 1:
+        total = sum((D(a) for _, a in divs), D(0))
+        terms = {"amount": fmt(total), "currency": "INR",
+                 "components": " + ".join(f"{(k or 'regular').lower()} {fmt(D(a))}" for k, a in divs)}
+        if any(k.lower() == "special" for k, _ in divs):
+            terms["special"] = True
+        return CAType.CASH_DIVIDEND, terms
     for rx, kind in PATTERNS:
         m = rx.search(purpose)
         if not m:
@@ -102,10 +117,10 @@ class NseCsvSource(Source):
                     row = {k.strip().upper(): (v or "").strip() for k, v in row.items() if k}
                     purpose, sym = row.get("PURPOSE", ""), row.get("SYMBOL", "")
                     raw = ",".join(row.values())
-                    if NON_CA.search(purpose):
+                    ca_type, terms = parse_purpose(purpose, row.get("FACE VALUE"))
+                    if ca_type is None and NON_CA.search(purpose):
                         out.skipped.append(f"{sym}: '{purpose}' is not a corporate action")
                         continue
-                    ca_type, terms = parse_purpose(purpose, row.get("FACE VALUE"))
                     isin = resolve(sym)
                     err = None
                     if VOLUNTARY.search(purpose):

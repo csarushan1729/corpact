@@ -53,7 +53,7 @@ def test_reversal_after_later_trade_removes_only_its_delta(eng):
     warnings = eng.reverse(eng.repo.one("SELECT event_id FROM events")["event_id"], "test")
     assert any("removed only this event's delta" in w for w in warnings)
     assert pos(eng, "ALPHA_FUND", MRF)["quantity"] == "65"        # 200 - (150 - 15)
-    assert eng.repo.one("SELECT status FROM events")["status"] == "EXCEPTION"   # held after manual reversal
+    assert eng.repo.one("SELECT status FROM events")["status"] == "ON_HOLD"     # held after manual reversal
 
 
 def test_running_twice_is_idempotent(eng):
@@ -112,3 +112,37 @@ def test_full_demo_week():
     import json
     for r in eng.repo.rows("SELECT details FROM notifications WHERE kind='APPLIED'"):
         assert all(c["passed"] for c in json.loads(r["details"])["checks"])
+
+
+def test_undo_message_lists_what_was_restored_and_reapply_rebuilds_same_state(eng):
+    eng.submit(notice(terms=SPLIT))
+    eng.set_clock(date(2026, 12, 23))
+    eng.run()
+    applied = snapshot(eng)
+    eid = eng.repo.one("SELECT event_id FROM events")["event_id"]
+    eng.reverse(eid, "registrar says terms are wrong")
+    assert eng.event(eid).status == "ON_HOLD"
+    msg = eng.repo.one("SELECT * FROM notifications WHERE kind='REVERSED'")
+    det = __import__("json").loads(msg["details"])
+    assert "Undone by a person: registrar says terms are wrong" in det["happened"][0]
+    assert any("ALPHA_FUND MRF: quantity 150 → 15" in x for x in det["fixed"]["Positions"])
+    assert any("removed; history back to raw prices" in x for x in det["fixed"]["Price history"])
+    assert "WHAT I UNDID" in msg["body"]
+    assert eng.run() == []                                    # held: not re-applied by the scheduler
+    eng.submit(notice("VENDOR_A", 2, "va", terms=SPLIT))     # new source info doesn't lift a human hold
+    assert eng.event(eid).status == "ON_HOLD"
+    eng.reapply(eid)
+    assert eng.event(eid).status == "COMPLETED"
+    assert snapshot(eng) == applied
+
+
+def test_undo_keeps_earlier_ops_decision(eng):
+    tcs = dict(ca_type="CASH_DIVIDEND", isin="INE467B01029", ex="2026-12-23", pay="2026-12-29")
+    eng.submit(notice("VENDOR_A", 2, "a", terms={"amount": "24"}, **tcs))
+    eng.submit(notice("VENDOR_B", 2, "b", terms={"amount": "42"}, **tcs))
+    eid = eng.repo.one("SELECT event_id FROM events")["event_id"]
+    eng.set_clock(date(2026, 12, 23))
+    eng.resolve(eid, source="VENDOR_A")
+    eng.reverse(eid, "test")
+    eng.reapply(eid)
+    assert eng.event(eid).terms["amount"] == "24" and eng.event(eid).status == "PARTIALLY_APPLIED"

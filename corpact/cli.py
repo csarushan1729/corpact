@@ -68,6 +68,9 @@ def main(argv=None) -> int:
     s.add_argument("--db", default="corpact.db")
     s.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
     s.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    lc = sub.add_parser("live-check", help="verify the live NSE integration from this machine")
+    lc.add_argument("--archive", default="data/recorded")
+    s.add_argument("--live", action="store_true", help="real NSE data and real clock instead of the demo week")
     w = sub.add_parser("watch")
     w.add_argument("--db", default="corpact.db")
     w.add_argument("--interval", type=float, default=1.0, help="seconds between source polls")
@@ -81,7 +84,6 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     if a.cmd == "demo":
-        import os
         for f in (a.db, a.jsonl):
             if f and os.path.exists(f):
                 os.remove(f)
@@ -97,8 +99,12 @@ def main(argv=None) -> int:
     if a.cmd == "serve":
         import uvicorn
         from .api import create_app
-        uvicorn.run(create_app(a.db), host=a.host, port=a.port)
+        uvicorn.run(create_app(a.db if not a.live or a.db != "corpact.db" else "corpact_live.db",
+                               mode="live" if a.live else None), host=a.host, port=a.port)
         return 0
+    if a.cmd == "live-check":
+        from .live_check import run as live_check
+        return live_check(a.archive)
 
     if a.cmd == "watch":
         import time as _t

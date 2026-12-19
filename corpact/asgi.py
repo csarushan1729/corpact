@@ -8,4 +8,4 @@ import os
 
 from .api import create_app
 
-app = create_app(os.environ.get("CORPACT_DB", "corpact.db"))
+app = create_app(os.environ.get("CORPACT_DB", "corpact.db"), mode=os.environ.get("CORPACT_MODE", "demo"))

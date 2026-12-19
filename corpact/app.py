@@ -27,9 +27,9 @@ OPS_ACTIONS = {
 
 
 def build(db_path: str = ":memory:", console: bool = False, jsonl: str | None = None,
-          webhook: str | None = None, fresh: bool = True, feeds: Path = FEEDS) -> Engine:
+          webhook: str | None = None, fresh: bool = True, feeds: Path = FEEDS, seed_demo: bool = True) -> Engine:
     conn = connect(db_path)
-    if fresh or not conn.execute("SELECT 1 FROM securities LIMIT 1").fetchone():
+    if seed_demo and (fresh or not conn.execute("SELECT 1 FROM securities LIMIT 1").fetchone()):
         seed(conn)
     channels: list[Channel] = []
     if console:
@@ -38,7 +38,18 @@ def build(db_path: str = ":memory:", console: bool = False, jsonl: str | None = 
         channels.append(JsonlChannel(jsonl))
     if webhook:
         channels.append(WebhookChannel(webhook))
-    return Engine(conn, default_sources(feeds), Notifier(conn, channels))
+    engine = Engine(conn, default_sources(feeds) if seed_demo else [], Notifier(conn, channels))
+    from .webhooks import WebhookDispatcher
+    engine.webhooks = WebhookDispatcher(conn, engine.lock)
+    engine.notifier.channels.append(engine.webhooks)
+    return engine
+
+
+def build_live(db_path: str = "corpact_live.db", console: bool = False, interval_s: int = 900, client=None):
+    """Live mode: no synthetic seed; NSE master, prices and corporate actions instead."""
+    from .live import LiveRunner
+    engine = build(db_path, console=console, fresh=False, seed_demo=False)
+    return engine, LiveRunner(engine, client=client, interval_s=interval_s)
 
 
 def next_business_day(d: date) -> date:

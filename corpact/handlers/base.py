@@ -176,7 +176,7 @@ class Handler:
 
 
 NON_NUMERIC = {"currency", "new_isin", "new_symbol", "new_name", "acquirer_isin", "rights_isin",
-               "rights_symbol", "special", "dividend_type"}
+               "rights_symbol", "special", "dividend_type", "components"}
 
 __all__ = ["Handler", "PlanError", "Check", "D", "ONE", "floor_int", "money", "pretty_money",
            "pretty_qty", "to_tick"]

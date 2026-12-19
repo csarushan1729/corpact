@@ -28,6 +28,7 @@ from .golden import Transition, link_notice, recompute, store_notice
 from .handlers import HANDLERS, PlanError
 from .ledger import Recorder, StaleStateError, reverse_changes
 from .models import LABELS, REQUIRED_TERMS, CAType, Event, Notice, Status
+from .money import D
 from .notify import Notification, Notifier
 
 PHASE_NAME = {"EX": "ex-date processing", "PAY": "payment"}
@@ -112,9 +113,14 @@ class Engine:
     # ------------------------------------------------------------------ ingestion
     def ingest(self, as_of: date | None = None) -> dict:
         as_of = as_of or self.today()
-        stats = {"new": 0, "duplicate": 0, "skipped_non_ca": 0, "unparsed": 0, "events_touched": 0}
+        stats = {"new": 0, "duplicate": 0, "skipped_non_ca": 0, "unparsed": 0, "events_touched": 0,
+                 "source_errors": {}}
         for src in self.sources:
+            t0 = time.perf_counter()
             res = src.fetch(as_of, self.repo.isin_for_symbol)
+            self._source_state(src.name, res.errors, (time.perf_counter() - t0) * 1e3, len(res.notices))
+            if res.errors:
+                stats["source_errors"][src.name] = res.errors
             stats["skipped_non_ca"] += len(res.skipped)
             for n in sorted(res.notices, key=lambda x: x.received_at):
                 outcome = self.submit(n)
@@ -122,6 +128,33 @@ class Engine:
                 if outcome == "new":
                     stats["events_touched"] += 1
         return stats
+
+    def _source_state(self, name: str, errors: list, ms: float, n: int) -> None:
+        """Track each source's up/down state; alert once when it goes down and once on recovery."""
+        key = f"source:{name}"
+        prev = json.loads(self.repo.get_kv(key, "{}"))
+        state = "DOWN" if errors else "UP"
+        info = {"state": state, "last_poll": now_iso(), "poll_ms": round(ms, 1), "notices": n,
+                "last_error": errors[0] if errors else prev.get("last_error"),
+                "last_ok": now_iso() if not errors else prev.get("last_ok"),
+                "consecutive_failures": (prev.get("consecutive_failures", 0) + 1) if errors else 0}
+        self.repo.set_kv(key, json.dumps(info))
+        if prev.get("state", "UP") != state:
+            if state == "DOWN":
+                self.notifier.send(Notification(
+                    kind="SOURCE_DOWN", severity="critical", title=f"{name} unreachable",
+                    happened=[errors[0]],
+                    impact=["Announcements from this source are not being received. Events already confirmed by "
+                            "other sources still process; events that depend on this source will wait."],
+                    action_needed=["Retries with backoff and a circuit breaker are active; check network / IP "
+                                   "blocking, or switch the source to replay of its last recording."]))
+            elif prev:
+                self.notifier.send(Notification(kind="SOURCE_RECOVERED", severity="info",
+                                                title=f"{name} reachable again",
+                                                happened=[f"Polled in {ms:.0f} ms, {n} notices."]))
+
+    def source_states(self) -> dict:
+        return {r["k"][7:]: json.loads(r["v"]) for r in self.repo.rows("SELECT k, v FROM kv WHERE k LIKE 'source:%'")}
 
     def submit(self, n: Notice) -> str:
         """Store one notice, fold it into its event's golden record, react. Returns
@@ -213,6 +246,14 @@ class Engine:
                 event_id=ev.event_id, title=self._title(ev, status),
                 happened=[f"{src} announced {LABELS[ev.type].lower()} for {ev.isin}: {self._dates(ev)}."],
                 impact=[impact]))
+            return
+        if tr.old_status == Status.ON_HOLD and tr.new_status == Status.CONFIRMED:
+            self.notifier.send(Notification(
+                kind="ANNOUNCED", severity="info", event_id=ev.event_id, title=self._title(ev, "hold lifted"),
+                happened=[f"A person released the manual hold ({(ev.resolution or {}).get('note') or 'no note'})."],
+                impact=["Re-applying now from the current golden record; a fresh APPLIED message follows."]))
+            return
+        if tr.new_status == Status.ON_HOLD:
             return
         if tr.old_status in (Status.PENDING_CONFIRMATION, Status.EXCEPTION) and tr.new_status == Status.CONFIRMED:
             self.notifier.send(Notification(
@@ -374,28 +415,111 @@ class Engine:
         except BaseException:
             self.conn.execute("ROLLBACK")
             raise
-        counts: dict[str, int] = {}
-        for r in rows:
-            counts[r["tbl"]] = counts.get(r["tbl"], 0) + 1
+        undone, n_changes = self._describe_reversal(rows)
+        if warnings:
+            undone["Needs review (state moved on since the event)"] = warnings[:25]
+        touched = ", ".join(k.lower() for k in undone if not k.startswith("Needs"))
         self.notifier.send(Notification(
             kind="REVERSED", severity="warning", event_id=ev.event_id,
-            title=self._title(title_ev or ev, f"v{(title_ev or ev).version} reversed ({run_id})"),
-            happened=[reason],
-            impact=[f"Undid {len(rows)} journaled changes: " + ", ".join(f"{n} on {t}" for t, n in counts.items())],
-            fixed={"Reversal warnings": warnings} if warnings else {},
-            ))
+            title=self._title(title_ev or ev, f"undone ({n_changes:,} changes restored, {run_id})"),
+            happened=[reason, f"Every change this event made was replayed backwards from the journal "
+                              f"(version v{(title_ev or ev).version})."],
+            impact=[f"Restored {n_changes:,} field-level changes across {touched}.",
+                    "Positions, prices, orders and cash are back exactly as they were before the event"
+                    + (", except where noted below." if warnings else ".")],
+            fixed=undone))
         return warnings
+
+    def _describe_reversal(self, rows: list[dict]) -> tuple[dict, int]:
+        """Readable 'what I put back' lines from journal rows (newest first)."""
+        sym = lambda isin: (self.repo.security(isin) or {}).get("symbol", isin)  # noqa: E731
+
+        def v(x):
+            try:
+                d = D(x)
+                return f"{int(d):,}" if d == d.to_integral_value() and abs(d) >= 10_000 else x
+            except (ValueError, TypeError, ArithmeticError):
+                return x
+        out: dict[str, list[str]] = {}
+        n_total = 0
+
+        def add(cat, line):
+            lst = out.setdefault(cat, [])
+            if len(lst) < 25:
+                lst.append(line)
+            elif len(lst) == 25:
+                lst.append("… more in the journal")
+
+        for r in rows:
+            key = json.loads(r["key"]) if isinstance(r["key"], str) else r["key"]
+            row = json.loads(r["row"]) if r.get("row") else {}
+            t, f, b, a = r["tbl"], r["field"], r["before"], r["after"]
+            if r["op"].startswith("BULK"):
+                cnt = row.get("count", 0)
+                n_total += cnt
+                cat = {"positions": "Positions", "entitlements": "Entitlements", "cash": "Cash",
+                       "orders": "Open orders"}.get(t, t)
+                if r["op"] == "BULK_INSERT":
+                    add(cat, f"{cnt:,} {t} created by the event removed")
+                    continue
+                samples = self.repo.rows("SELECT k1, k2, before, after FROM journal_bulk WHERE bulk_id=? LIMIT 10",
+                                         key["bulk_id"])
+                for smp in samples:
+                    who = f"{smp['k1']} {sym(smp['k2'])}" if t == "positions" else smp["k1"]
+                    add(cat, f"{who}: {f} {v(smp['after'])} → {v(smp['before']) if smp['before'] is not None else '(removed)'}")
+                if cnt > len(samples):
+                    add(cat, f"… and {cnt - len(samples):,} more {t} rows restored in bulk")
+                continue
+            n_total += 1
+            if t == "positions":
+                who = f"{key['account_id']} {sym(key['isin'])}"
+                if r["op"] == "SET":
+                    add("Positions", f"{who}: {f} {v(a)} → {v(b)}")
+                elif r["op"] == "INSERT":
+                    add("Positions", f"{who}: position created by the event removed")
+                else:
+                    add("Positions", f"{who}: position restored ({row.get('quantity')} sh)")
+            elif t == "orders":
+                add("Open orders", f"{key['order_id']}: {f} {a} → {b}")
+            elif t == "price_factors":
+                add("Price history", f"{sym(key['isin'])}: adjustment ×{float(row.get('factor', 1)):.6f} for ex-date "
+                                     f"{key['ex_date']} removed; history back to raw prices")
+            elif t == "cash":
+                add("Cash", f"{key['account_id']} {key['currency']}: balance {v(a)} → {v(b)}")
+            elif t == "securities":
+                if r["op"] == "INSERT":
+                    add("Security master", f"{row.get('symbol')} ({key['isin']}) created by the event removed")
+                else:
+                    add("Security master", f"{sym(key['isin'])}: {f.replace('_', ' ')} {v(a)} → {v(b)}")
+            elif t == "entitlements":
+                add("Entitlements", f"{key['account_id']}: entitlement " +
+                    ("removed" if r["op"] == "INSERT" else f"{f} {a} → {b}"))
+            elif t == "symbol_history":
+                add("Security master", f"old symbol record {key['symbol']} removed")
+        return out, n_total
 
     def reverse(self, event_id: str, reason: str = "manual reversal") -> list[str]:
         with self.lock:
             ev = self.event(event_id)
             if not ev.phases_done:
                 raise ValueError("event has not been applied")
-            w = self._reverse(ev, reason, new_status=Status.EXCEPTION)
-            flags = ev.flags + [{"type": "warning", "text": f"manually reversed: {reason}"}]
-            self.conn.execute("UPDATE events SET flags=?, resolution=? WHERE event_id=?",
-                              (json.dumps(flags), json.dumps({"hold": True, "note": reason}), event_id))
+            keep = {k: v for k, v in (ev.resolution or {}).items() if k in ("source", "terms")}
+            self.conn.execute("UPDATE events SET resolution=? WHERE event_id=?",
+                              (json.dumps({**keep, "hold": True, "note": reason}), event_id))
+            w = self._reverse(ev, f"Undone by a person: {reason}", new_status=Status.ON_HOLD)
+            flags = [f for f in ev.flags if "manually reversed" not in f.get("text", "")] + \
+                [{"type": "warning", "text": f"manually reversed: {reason}"}]
+            self.conn.execute("UPDATE events SET flags=? WHERE event_id=?", (json.dumps(flags), event_id))
             return w
+
+    def reapply(self, event_id: str, note: str = "re-applied after manual undo") -> Transition:
+        """Lift a manual hold: the event is reconciled again and applied if due."""
+        with self.lock:
+            ev = self.event(event_id)
+            if ev.status != Status.ON_HOLD:
+                raise ValueError(f"event is {ev.status}, not ON_HOLD")
+            prev = ev.resolution or {}
+            return self.resolve(event_id, source=prev.get("source"), terms=prev.get("terms"), note=note)
 
     def resolve(self, event_id: str, source: str | None = None, terms: dict | None = None,
                 note: str = "") -> Transition:
