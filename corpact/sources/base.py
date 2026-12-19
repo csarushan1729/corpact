@@ -23,6 +23,7 @@ SymbolResolver = Callable[[str], "str | None"]
 class FetchResult:
     notices: list[Notice] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)       # recognised as not a corporate action
+    errors: list[str] = field(default_factory=list)        # source unreachable / bad payload this poll
 
 
 class Source:

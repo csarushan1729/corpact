@@ -1,4 +1,5 @@
 services:
+  # 1) Scripted demo week: synthetic feeds, always works, click through every scenario.
   - type: web
     name: corpact
     runtime: python
@@ -9,5 +10,35 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
+      - key: CORPACT_MODE
+        value: demo
       - key: CORPACT_DB
         value: /tmp/corpact.db
+
+  # 2) Live: real NSE corporate actions, master and bhavcopy, real IST clock, polls every 15 min.
+  #    NSE blocks many cloud IPs; the Sources & health tab shows it honestly if so. Fallback:
+  #    commit data/recorded/ from `python -m corpact live-check` and set CORPACT_HTTP_MODE=replay
+  #    (+ CORPACT_ARCHIVE=data/recorded, CORPACT_AS_OF=<recording date>).
+  - type: web
+    name: corpact-live
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn corpact.asgi:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/state
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: CORPACT_MODE
+        value: live
+      - key: CORPACT_HTTP_MODE
+        value: live
+      - key: CORPACT_DB
+        value: /tmp/corpact_live.db
+      - key: CORPACT_ARCHIVE
+        value: /tmp/raw
+      - key: CORPACT_POLL_SECONDS
+        value: "900"
+      - key: CORPACT_API_KEY
+        generateValue: true

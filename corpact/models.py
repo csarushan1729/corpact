@@ -40,6 +40,7 @@ class Status(str, Enum):
     PARTIALLY_APPLIED = "PARTIALLY_APPLIED"        # e.g. ex-date done, pay-date pending
     COMPLETED = "COMPLETED"
     EXCEPTION = "EXCEPTION"                        # conflict / missing data / failed check
+    ON_HOLD = "ON_HOLD"                            # undone by a person; stays off until re-applied
     CANCELLED = "CANCELLED"
 
 

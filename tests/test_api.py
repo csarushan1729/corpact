@@ -25,4 +25,4 @@ def test_api_walkthrough(tmp_path):
     assert pushed["outcome"] == "new" and pushed["event"]["status"] == "COMPLETED"
     rv = c.post("/api/events/CA-20261223-MRF-SPLIT/reverse", json={"reason": "test"})
     assert rv.status_code == 200
-    assert c.get("/api/events/CA-20261223-MRF-SPLIT").json()["event"]["status"] == "EXCEPTION"
+    assert c.get("/api/events/CA-20261223-MRF-SPLIT").json()["event"]["status"] == "ON_HOLD"

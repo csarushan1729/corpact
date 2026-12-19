@@ -71,6 +71,21 @@ critical alert, once.
 additive fields (quantity, cost, cash, shares outstanding), only this event's delta is removed, with a warning. For
 everything else, the conflict is reported and the field is left alone.
 
+## Integration design
+
+* **One HTTP client for every external call.** Retries, backoff, rate limits, the circuit breaker, cookies and
+  archiving live in one place (`http.py`); adapters only know URLs and formats. A new source is a parser, not
+  plumbing.
+* **Fail soft, alert once.** A source outage never crashes a poll. `FetchResult.errors` feeds a per-source UP/DOWN
+  state with one alert per transition. Events already confirmed by another source keep processing.
+* **Record/replay** makes the integration testable and demonstrable without the network. Tests run against a fake
+  NSE that reproduces the real quirks: cookie gating, padded CSV headers, combined subjects, holiday 404s, 503/429,
+  timeouts, IP blocks.
+* **Push beats poll for consumers.** Webhooks are signed (HMAC with a timestamp, so receivers can reject replays),
+  retried with backoff and dead-lettered with a full attempt log. SSE serves dashboards. Both are fed by the same
+  notification store, so neither can miss an event the other saw.
+* **Safe writes:** API key on every state-changing endpoint; `Idempotency-Key` on inbound notices.
+
 ## Latency design
 
 * **Detection beats processing.** The biggest latency in corporate actions is learning about the event, so ingestion

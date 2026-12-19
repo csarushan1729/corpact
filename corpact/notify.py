@@ -16,8 +16,8 @@ from .db import now_iso
 
 log = logging.getLogger("corpact.notify")
 
-ICON = {"APPLIED": "✅", "PHASE_APPLIED": "✅", "AMENDED": "✏️", "REVERSED": "↩️", "CANCELLED": "🚫",
-        "EXCEPTION": "⚠️", "ANNOUNCED": "📣", "PENDING": "⏳", "UNPARSED": "❓", "INFO": "ℹ️"}
+ICON = {"TEST": "🧪", "APPLIED": "✅", "PHASE_APPLIED": "✅", "AMENDED": "✏️", "REVERSED": "↩️", "CANCELLED": "🚫",
+        "EXCEPTION": "⚠️", "SOURCE_DOWN": "🔌", "SOURCE_RECOVERED": "🔌", "ANNOUNCED": "📣", "PENDING": "⏳", "UNPARSED": "❓", "INFO": "ℹ️"}
 
 
 @dataclass
@@ -32,6 +32,7 @@ class Notification:
     checks: list[dict] = field(default_factory=list)
     action_needed: list[str] = field(default_factory=list)
     at: str = field(default_factory=now_iso)
+    id: int | None = None
 
     def text(self, max_lines: int = 8) -> str:
         out = [f"{ICON.get(self.kind, '•')} [{self.kind}] {self.title}"]
@@ -42,7 +43,7 @@ class Notification:
             out.append("IMPACT")
             out += [f"  • {i}" for i in self.impact]
         if self.fixed:
-            out.append("WHAT I FIXED")
+            out.append("WHAT I UNDID" if self.kind == "REVERSED" else "WHAT I FIXED")
             for cat, lines in self.fixed.items():
                 out.append(f"  {cat}:")
                 for ln in lines[:max_lines]:
@@ -109,9 +110,10 @@ class Notifier:
         self.conn, self.channels = conn, channels or []
 
     def send(self, n: Notification) -> Notification:
-        self.conn.execute(
+        cur = self.conn.execute(
             "INSERT INTO notifications(event_id, kind, severity, title, body, details, at) VALUES(?,?,?,?,?,?,?)",
             (n.event_id, n.kind, n.severity, n.title, n.text(max_lines=10_000), json.dumps(asdict(n)), n.at))
+        n.id = cur.lastrowid
         for ch in self.channels:
             try:
                 ch.send(n)

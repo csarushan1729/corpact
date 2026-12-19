@@ -9,14 +9,68 @@ be undone, so a later amendment or cancellation is handled automatically.
 pip install -e ".[dev]"
 python -m corpact demo        # a full simulated week: 9 corporate actions across 4 data sources
 python -m corpact serve       # live dashboard at http://127.0.0.1:8000  (Process today → Next business day ▸)
-pytest                        # 68 tests, incl. randomized fast-path ≡ reference-path checks
+pytest                        # 92 tests, incl. randomized fast-path ≡ reference-path checks
+python -m corpact live-check  # hit the REAL NSE endpoints from your machine, report + record
+python -m corpact serve --live  # dashboard on real NSE data, real clock
 python -m corpact bench --holders 1000000   # latency benchmark
 python -m corpact watch       # real-time: poll every source each second
 ```
 
-**Deploy:** `render.yaml` is included. On Render choose *New → Blueprint*, pick this repo, done. Or run anywhere with
-`uvicorn corpact.asgi:app --host 0.0.0.0 --port $PORT` (set `CORPACT_DB` for the SQLite path; an empty database seeds
-the demo automatically).
+---
+
+## Two modes
+
+| | **Demo** (`CORPACT_MODE=demo`) | **Live** (`CORPACT_MODE=live`) |
+|---|---|---|
+| Corporate actions | sample NSE CSV, MT564, vendor files | **NSE corporate-actions API** (`/api/corporates-corporateActions`) |
+| Security master | 10 seeded names | **NSE `EQUITY_L.csv`**: every listed equity with real ISINs |
+| Prices | simulated | **NSE bhavcopy** (UDiFF zip): official closes, last ~20 sessions |
+| Clock | scripted week, 18 to 29 Dec 2026 | real IST date, polls every 15 min, prices refreshed after 18:30 |
+| Holdings | seeded | demo book in every stock that **really** has an action announced (no real book is public) |
+
+Same engine, same handlers, same notifications. Live mode only swaps the sources and the clock.
+
+## Live integration and API engineering
+
+**Consuming external APIs** (`corpact/http.py`, `corpact/sources/nse_live.py`). NSE's endpoints are browser-gated,
+rate-limited, and block many cloud IPs, so every call goes through one resilient client:
+
+* **Session warm-up:** loads an nseindia.com page first to get the cookies the API demands, and warms up again
+  automatically on 401/403.
+* **Timeouts** (connect 5 s, read 15 s) and **retries** with exponential backoff and full jitter on timeouts, 429 and
+  5xx, honouring `Retry-After`.
+* **Token-bucket rate limit** per host, and a **circuit breaker** per host (5 failures → stop calling for 60 s →
+  half-open probe). A 404 (bhavcopy on a holiday) is "no file", not a host failure.
+* **Raw archive:** every response is stored with its sha256 and fetch time, for audit.
+  **Record/replay** (`CORPACT_HTTP_MODE=live|record|replay`) replays real recorded NSE data where NSE is unreachable.
+* **Tolerant parsing:** case- and space-insensitive field lookup with fallbacks. Real-world subjects like
+  `"Annual General Meeting/Dividend - Rs 2"` and `"Interim … Rs 5/Special … Rs 10"` (summed) are handled, and
+  anything unrecognised becomes an `UNPARSED` notice for review instead of a crash.
+* **Source health:** every source is tracked UP/DOWN with consecutive failures. One `SOURCE_DOWN` alert when it
+  drops and one `SOURCE_RECOVERED` when it's back, never a flood. Shown in the dashboard's *Sources & health* tab
+  and at `GET /api/sources/health` (per-host p50/p99, retries, breaker state).
+
+**Exposing APIs** (`corpact/api.py`, `corpact/webhooks.py`):
+
+* **Outbound webhooks:** `POST /api/webhooks {url, min_severity, kinds}` returns a signing secret (shown once).
+  Every notification is POSTed with `X-Corpact-Signature: sha256=HMAC(secret, timestamp.body)`,
+  `X-Corpact-Timestamp` and `X-Corpact-Delivery`. Deliveries happen on a background worker, retry with backoff
+  (10 s → 30 s → 90 s …), go DEAD after 6 attempts, and every attempt is logged at
+  `GET /api/webhooks/{id}/deliveries`. A reference `verify()` with replay-window protection is included.
+* **Server-Sent Events:** `GET /api/stream` pushes each notification the moment it's written, with resume via
+  `Last-Event-ID` and a heartbeat. The dashboard uses it instead of polling.
+* **API key:** set `CORPACT_API_KEY` and every state-changing endpoint requires `X-API-Key` (constant-time compare).
+* **Idempotency:** `POST /api/notices` honours `Idempotency-Key`, so a retried push can't create a second notice.
+* OpenAPI docs at `/docs`; `GET /api/metrics` gives processing latency percentiles.
+
+**Verifying against the real NSE.** Run `python -m corpact live-check` from a machine that can reach nseindia.com
+(an Indian home connection works best). It calls each real endpoint and reports pass/fail and latency, lists every
+subject it couldn't parse, runs the full pipeline on the real data, and records the responses to `data/recorded/`
+for replay.
+
+**Deploy:** `render.yaml` defines two services: `corpact` (demo) and `corpact-live` (real NSE, Singapore region,
+API key auto-generated). If NSE blocks Render's IPs, the Sources tab shows it. Then commit `data/recorded/` from
+`live-check` and set `CORPACT_HTTP_MODE=replay`.
 
 ---
 
@@ -110,7 +164,22 @@ VERIFICATION 5/5 checks passed
 Other kinds: `ANNOUNCED`, `PENDING`, `EXCEPTION` (with **ACTION NEEDED**), `AMENDED`, `REVERSED`, `CANCELLED`,
 `UNPARSED`.
 
-### 5. When the information changes after the fix
+**In the dashboard** each message is a card with the same sections plus buttons: **View event**,
+**↩ Undo this corporate action** (on applied events), **↻ Re-apply** (on undone ones) and **Resolve…** (on
+exceptions). Filters: *Fixed*, *Needs attention*, *Amended / undone*. The *Messaging* tab explains the flow, counts
+messages by kind, and manages webhook subscribers (Slack/Teams text or signed JSON), with **Send test** and a
+per-delivery log.
+
+### 5. Undo, and when the information changes after the fix
+
+**Manual undo.** Any applied event can be undone from its message or its detail page. Every change is replayed
+backwards from the journal, and a `REVERSED` message lists exactly what was put back, for example
+`ALPHA_FUND RELIANCE: quantity 2,000 → 1,000`, `ORD-1001: limit_price 750.00 → 1500.00`, and the price adjustment
+removed. The event goes **ON_HOLD**: the scheduler won't touch it, and new notices won't lift the hold, until a
+person clicks **Re-apply**. Re-applying keeps any earlier ops decision (e.g. "trust VENDOR_A") and rebuilds exactly
+the same state, which a test checks.
+
+**Automatic amendment / cancellation.**
 
 Every field change is journaled with its before/after value, reason, run ID and event version. When a tier-1 source
 amends an event that has already been processed, the engine **replays the journal backwards**, applies the new
@@ -205,7 +274,9 @@ verification check passed.
 
 ```
 corpact/
-  sources/      nse_csv.py · mt564.py · vendor_json.py         - how information gets in
+  sources/      nse_live.py (real NSE APIs) · nse_csv.py · mt564.py · vendor_json.py
+  http.py       resilient client: retries, rate limit, circuit breaker, record/replay
+  live.py       live runner: real clock, bootstrap, scheduler     webhooks.py  signed outbound webhooks
   golden.py     multi-source reconciliation, amendments, cancels - what is true
   handlers/     share_events.py · dividend.py · restructuring.py - how each action is fixed + verified
   ledger.py     journaled, optimistic-checked, reversible writes - how a fix can be undone
@@ -213,8 +284,10 @@ corpact/
   notify.py     console · JSONL · webhook
   api.py + static/index.html   FastAPI + dashboard
 samples/feeds/  sample NSE CSVs, MT564 files, vendor feeds
-tests/          68 tests: parsers, golden record, every handler, reversal, idempotency, API,
-                randomized differential tests (fast SQL path ≡ per-row Decimal path)
+tests/          92 tests: parsers, golden record, every handler, reversal, idempotency, API,
+                randomized differential tests (fast SQL path ≡ per-row Decimal path),
+                live integration against a fake NSE (cookie gating, 503/429/timeouts, IP block,
+                holidays), webhooks (signature, retry, dead-letter), SSE, auth, idempotency
 corpact/bench.py  latency benchmark
 docs/DESIGN.md  design decisions, trade-offs, what production would add
 ```

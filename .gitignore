@@ -9,3 +9,5 @@ venv/
 *.db-shm
 notifications.jsonl
 .DS_Store
+data/raw/
+live_check_report.json

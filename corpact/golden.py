@@ -178,7 +178,9 @@ def recompute(conn: sqlite3.Connection, event_id: str, created: bool = False) ->
         conflicted = {c["field"] for c in conflicts}
         missing = [f for f in ("ex_date", *REQUIRED_TERMS[CAType(ev.ca_type)])
                    if f not in golden and f not in conflicted]
-        if conflicts or (ev.resolution or {}).get("hold"):
+        if (ev.resolution or {}).get("hold"):
+            data_status = Status.ON_HOLD
+        elif conflicts:
             data_status = Status.EXCEPTION
         elif missing:
             data_status = Status.PENDING_CONFIRMATION       # incomplete: wait for a source with the terms

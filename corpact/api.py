@@ -16,15 +16,19 @@ GET  /api/prices/{isin}             raw + back-adjusted closes
 """
 from __future__ import annotations
 
+import asyncio
+import hmac
+from contextlib import asynccontextmanager
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 
-from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .app import build, next_business_day, step
+from .app import build, build_live, next_business_day, step
 from .models import CAType, Function, Notice, Tier
 from .seed import seed
 
@@ -45,16 +49,52 @@ class NoticeIn(BaseModel):
     terms: dict = {}
 
 
+class WebhookIn(BaseModel):
+    url: str
+    min_severity: str = "info"
+    kinds: list[str] | None = None
+    secret: str | None = None
+    format: str = "json"          # "slack" -> {"text": ...} for Slack / Teams / Google Chat
+
+
 class ResolveIn(BaseModel):
     source: str | None = None
     terms: dict | None = None
     note: str = ""
 
 
-def create_app(db_path: str = "corpact.db") -> FastAPI:
-    engine = build(db_path, fresh=False)
-    app = FastAPI(title="corpact — Corporate Actions Engine", version="1.0.0")
+def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client=None,
+                start_background: bool = True) -> FastAPI:
+    """mode: 'demo' (scripted week, synthetic feeds) or 'live' (real NSE APIs, real clock).
+    CORPACT_API_KEY, if set, is required as X-API-Key on every state-changing endpoint."""
+    mode = (mode or os.environ.get("CORPACT_MODE", "demo")).lower()
+    runner = None
+    if mode == "live":
+        engine, runner = build_live(db_path, client=live_client,
+                                    interval_s=int(os.environ.get("CORPACT_POLL_SECONDS", "900")))
+    else:
+        engine = build(db_path, fresh=False)
+    @asynccontextmanager
+    async def lifespan(_app):
+        if start_background:
+            engine.webhooks.start()
+            if runner:
+                runner.start()          # bootstraps from NSE in the background, then polls
+        yield
+        if runner:
+            runner.stop()
+
+    app = FastAPI(title="corpact — Corporate Actions Engine", version="2.0.0", lifespan=lifespan)
     repo = engine.repo
+    api_key = os.environ.get("CORPACT_API_KEY")
+
+    def require_key(x_api_key: str | None = Header(default=None)):
+        if api_key and not (x_api_key and hmac.compare_digest(x_api_key, api_key)):
+            raise HTTPException(401, "missing or invalid X-API-Key")
+
+    write = [Depends(require_key)]
+
+    app.state.engine, app.state.runner = engine, runner
 
     def event_out(r: dict) -> dict:
         r = dict(r)
@@ -77,7 +117,7 @@ def create_app(db_path: str = "corpact.db") -> FastAPI:
 
     @app.get("/api/state")
     def state():
-        return {"clock": engine.today().isoformat(),
+        return {"mode": mode, "clock": engine.today().isoformat(), "api_key_required": bool(api_key),
                 "counts": {r["status"]: r["n"] for r in repo.rows("SELECT status, count(*) n FROM events GROUP BY status")},
                 "journal_rows": repo.one("SELECT count(*) n FROM journal")["n"],
                 "notices": repo.one("SELECT count(*) n FROM notices")["n"]}
@@ -108,20 +148,34 @@ def create_app(db_path: str = "corpact.db") -> FastAPI:
         except KeyError:
             raise HTTPException(404, "no such event")
 
-    @app.post("/api/events/{event_id}/reverse")
+    @app.post("/api/events/{event_id}/reverse", dependencies=write)
     def reverse(event_id: str, reason: str = Body("manual reversal from dashboard", embed=True)):
         try:
             return {"warnings": engine.reverse(event_id, reason)}
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 
-    @app.post("/api/events/{event_id}/resolve")
+    @app.post("/api/events/{event_id}/reapply", dependencies=write)
+    def reapply(event_id: str, note: str = Body("re-applied from dashboard", embed=True)):
+        try:
+            tr = engine.reapply(event_id, note)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        except KeyError:
+            raise HTTPException(404, "no such event")
+        return {"status": engine.event(event_id).status, "transition": asdict(tr)}
+
+    @app.post("/api/events/{event_id}/resolve", dependencies=write)
     def resolve(event_id: str, body: ResolveIn):
         tr = engine.resolve(event_id, source=body.source, terms=body.terms, note=body.note)
         return asdict(tr)
 
-    @app.post("/api/notices")
-    def push_notice(n: NoticeIn):
+    @app.post("/api/notices", dependencies=write)
+    def push_notice(n: NoticeIn, idempotency_key: str | None = Header(default=None)):
+        if idempotency_key:
+            prior = repo.get_kv(f"idem:{idempotency_key}")
+            if prior:
+                return json.loads(prior) | {"idempotent_replay": True}
         isin = n.isin or repo.isin_for_symbol(n.symbol or "")
         if not isin:
             raise HTTPException(422, "unknown security: give isin or a known symbol")
@@ -133,34 +187,130 @@ def create_app(db_path: str = "corpact.db") -> FastAPI:
         engine.run()
         ev = engine.repo.one("SELECT event_id, status, version FROM events WHERE event_id = "
                              "(SELECT event_id FROM notices WHERE notice_id=?)", notice.notice_id)
-        return {"outcome": outcome, "event": ev}
+        result = {"outcome": outcome, "event": ev}
+        if idempotency_key:
+            repo.set_kv(f"idem:{idempotency_key}", json.dumps(result))
+        return result
 
-    @app.post("/api/ingest")
+    @app.post("/api/ingest", dependencies=write)
     def ingest():
         with engine.lock:
             return engine.ingest()
 
-    @app.post("/api/run")
+    @app.post("/api/run", dependencies=write)
     def run():
         return [asdict(r) for r in engine.run()]
 
-    @app.post("/api/clock/advance")
+    @app.post("/api/clock/advance", dependencies=write)
     def advance():
+        if mode != "demo":
+            raise HTTPException(409, "clock is real in live mode; use POST /api/live/poll")
         with engine.lock:
             d = next_business_day(engine.today())
             return step(engine, d, ops=False)
 
-    @app.post("/api/clock/today")
+    @app.post("/api/clock/today", dependencies=write)
     def process_today():
         """Process the current clock day (first day of the demo)."""
+        if mode != "demo":
+            raise HTTPException(409, "use POST /api/live/poll in live mode")
         with engine.lock:
             return step(engine, engine.today(), ops=False)
 
-    @app.post("/api/demo/reset")
+    @app.post("/api/demo/reset", dependencies=write)
     def reset():
+        if mode != "demo":
+            raise HTTPException(409, "reset is only available in demo mode")
         with engine.lock:
             seed(engine.conn)
         return state()
+
+    # ---------------------------------------------------------------- live sources
+    @app.get("/api/sources/health")
+    def sources_health():
+        """Per-source state (UP/DOWN, last poll, consecutive failures) and per-host HTTP
+        metrics (requests, retries, p50/p99 latency, circuit-breaker state)."""
+        out = {"sources": engine.source_states()}
+        if runner:
+            out["http"] = runner.client.health()
+            out["http_mode"] = runner.client.mode
+            out["live"] = runner.status
+        return out
+
+    @app.post("/api/live/poll", dependencies=write)
+    def live_poll():
+        if not runner:
+            raise HTTPException(409, "not in live mode (set CORPACT_MODE=live)")
+        if not runner.status.get("bootstrapped"):
+            return {"bootstrap": runner.bootstrap()}
+        return runner.poll()
+
+    @app.post("/api/live/bootstrap", dependencies=write)
+    def live_bootstrap():
+        if not runner:
+            raise HTTPException(409, "not in live mode (set CORPACT_MODE=live)")
+        return runner.bootstrap()
+
+    # ---------------------------------------------------------------- webhooks
+    @app.post("/api/webhooks", dependencies=write, status_code=201)
+    def add_webhook(w: WebhookIn):
+        """Subscribe a URL. The response contains the signing secret: shown once."""
+        try:
+            return engine.webhooks.subscribe(w.url, w.min_severity, w.kinds, w.secret, w.format)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
+    @app.get("/api/webhooks")
+    def list_webhooks():
+        return engine.webhooks.list()
+
+    @app.delete("/api/webhooks/{wid}", dependencies=write)
+    def delete_webhook(wid: str):
+        if not engine.webhooks.delete(wid):
+            raise HTTPException(404, "no such webhook")
+        return {"deleted": wid}
+
+    @app.post("/api/webhooks/{wid}/test", dependencies=write)
+    def test_webhook(wid: str):
+        try:
+            return {"status": engine.webhooks.send_test(wid)}
+        except KeyError:
+            raise HTTPException(404, "no such webhook")
+
+    @app.get("/api/webhooks/{wid}/deliveries")
+    def webhook_deliveries(wid: str, limit: int = 50):
+        return engine.webhooks.deliveries(wid, limit)
+
+    # ---------------------------------------------------------------- live stream
+    @app.get("/api/stream")
+    async def stream(request: Request, since: int | None = None):
+        """Server-Sent Events: every new notification is pushed as it is written
+        (`event: notification`), with a heartbeat every 15 s. Resume with ?since=<id>
+        or the Last-Event-ID header."""
+        last = since if since is not None else int(request.headers.get("last-event-id") or
+                                                   (repo.one("SELECT max(id) m FROM notifications")["m"] or 0))
+
+        def fetch(after):
+            with engine.lock:          # shared SQLite connection: serialise with the engine
+                return repo.rows("SELECT id, event_id, kind, severity, title, at FROM notifications WHERE id > ? "
+                                 "ORDER BY id LIMIT 100", after)
+
+        async def gen():
+            nonlocal last
+            beat = 0.0
+            yield "retry: 3000\n\n"
+            while not await request.is_disconnected():
+                rows = await asyncio.to_thread(fetch, last)
+                for r in rows:
+                    last = r["id"]
+                    yield f"id: {r['id']}\nevent: notification\ndata: {json.dumps(r, ensure_ascii=False)}\n\n"
+                beat += 0.5
+                if beat >= 15:
+                    beat = 0.0
+                    yield ": heartbeat\n\n"
+                await asyncio.sleep(0.5)
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.get("/api/metrics")
     def metrics():
@@ -193,10 +343,32 @@ def create_app(db_path: str = "corpact.db") -> FastAPI:
 
     @app.get("/api/notifications")
     def notifications(limit: int = 200):
-        rows = repo.rows("SELECT * FROM notifications ORDER BY id DESC LIMIT ?", limit)
+        """Newest first. Each carries its event's *current* state, so the UI can offer the
+        right action (undo an applied event, re-apply a held one, resolve an exception)."""
+        rows = repo.rows("""SELECT n.*, e.status AS event_status, e.phases_done AS event_phases
+                            FROM notifications n LEFT JOIN events e USING(event_id)
+                            ORDER BY n.id DESC LIMIT ?""", limit)
         for r in rows:
             r["details"] = json.loads(r["details"])
+            r["event_applied"] = bool(r.pop("event_phases") not in (None, "[]"))
         return rows
+
+    @app.get("/api/messaging")
+    def messaging():
+        """Where messages go, and how they've been doing."""
+        kinds = repo.rows("SELECT kind, count(*) n FROM notifications GROUP BY kind ORDER BY n DESC")
+        hooks = engine.webhooks.list()
+        for h in hooks:
+            h["stats"] = repo.one("""SELECT count(*) total, sum(status='DELIVERED') delivered,
+                                     sum(status IN ('PENDING','RETRYING')) pending, sum(status='DEAD') dead
+                                     FROM webhook_deliveries WHERE webhook_id=?""", h["id"])
+        return {"channels": [
+                    {"name": "Dashboard feed", "how": "stored + pushed live over Server-Sent Events (GET /api/stream)",
+                     "status": "on"},
+                    {"name": "Webhooks", "how": "signed HTTP POST per message; Slack/Teams format available",
+                     "status": f"{sum(1 for h in hooks if h['active'])} active"},
+                    {"name": "Console / JSONL file", "how": "CLI runs (corpact demo / watch)", "status": "CLI only"}],
+                "counts": kinds, "webhooks": hooks}
 
     @app.get("/api/prices/{isin}")
     def prices(isin: str):
