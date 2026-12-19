@@ -58,6 +58,10 @@ class WebhookIn(BaseModel):
     format: str = "json"          # "slack" -> {"text": ...} for Slack / Teams / Google Chat
 
 
+class NoteIn(BaseModel):
+    note: str = ""
+
+
 class ResolveIn(BaseModel):
     source: str | None = None
     terms: dict | None = None
@@ -72,7 +76,7 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
     runner = None
     if mode == "live":
         engine, runner = build_live(db_path, client=live_client,
-                                    interval_s=int(os.environ.get("CORPACT_POLL_SECONDS", "900")))
+                                    interval_s=int(os.environ.get("CORPACT_POLL_SECONDS", "300")))
     else:
         engine = build(db_path, fresh=False)
     @asynccontextmanager
@@ -106,6 +110,8 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
             r["name"], r["symbol"] = engine.display(ev)
             r["in_master"] = bool(repo.security(r["isin"]))
             r["headline"] = engine.describe(ev)[1]
+            r["approval_reasons"] = engine.approval_reasons(ev) if r["status"] in ("AWAITING_APPROVAL", "CONFIRMED", "ON_HOLD") else []
+            r["approved"] = (ev.resolution or {}).get("approved")
         except Exception:                                  # noqa: BLE001
             r["headline"] = r["ca_type"]
         r["sources"] = [x["source"] for x in repo.rows("SELECT DISTINCT source FROM notices WHERE event_id=?",
@@ -120,6 +126,11 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
     def state():
         return {"mode": mode, "clock": engine.today().isoformat(), "api_key_required": bool(api_key),
                 "source_names": SOURCE_NAMES,
+                "watcher": ({"interval_s": runner.interval, "last_poll": (runner.status.get("last_poll") or {}).get("at"),
+                             "next_poll": runner.status.get("next_poll"), "running": bool(runner.thread and runner.thread.is_alive())}
+                            if runner else None),
+                "inbox": {r["status"]: r["n"] for r in repo.rows("SELECT status, count(*) n FROM events WHERE status IN "
+                          "('AWAITING_APPROVAL','EXCEPTION') GROUP BY status")},
                 "counts": {r["status"]: r["n"] for r in repo.rows("SELECT status, count(*) n FROM events GROUP BY status")},
                 "journal_rows": repo.one("SELECT count(*) n FROM journal")["n"],
                 "notices": repo.one("SELECT count(*) n FROM notices")["n"]}
@@ -177,6 +188,35 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
             return {"warnings": engine.reverse(event_id, reason)}
         except ValueError as exc:
             raise HTTPException(409, str(exc))
+
+    @app.post("/api/events/{event_id}/approve", dependencies=write)
+    def approve(event_id: str, body: NoteIn):
+        try:
+            return {"status": engine.approve(event_id, body.note)}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        except KeyError:
+            raise HTTPException(404, "no such event")
+
+    @app.post("/api/events/{event_id}/reject", dependencies=write)
+    def reject(event_id: str, body: NoteIn):
+        try:
+            return {"status": engine.reject(event_id, body.note)}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        except KeyError:
+            raise HTTPException(404, "no such event")
+
+    @app.get("/api/policy")
+    def get_policy():
+        return engine.policy() or {"enabled": False}
+
+    @app.put("/api/policy", dependencies=write)
+    def put_policy(changes: dict = Body(...)):
+        try:
+            return engine.set_policy(changes)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
 
     @app.post("/api/events/{event_id}/retry", dependencies=write)
     def retry(event_id: str):
@@ -254,7 +294,9 @@ def create_app(db_path: str = "corpact.db", mode: str | None = None, live_client
         if mode != "demo":
             raise HTTPException(409, "reset is only available in demo mode")
         with engine.lock:
+            pol = engine.policy()
             seed(engine.conn)
+            engine.repo.set_kv("policy", json.dumps(pol)) if pol else engine.set_policy({})
         return state()
 
     # ---------------------------------------------------------------- live sources

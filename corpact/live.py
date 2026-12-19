@@ -40,7 +40,7 @@ def today_ist() -> date:
 
 
 class LiveRunner:
-    def __init__(self, engine, client: HttpClient | None = None, interval_s: int = 900, max_book: int = 80):
+    def __init__(self, engine, client: HttpClient | None = None, interval_s: int = 300, max_book: int = 80):
         self.engine = engine
         self.client = client or HttpClient()
         self.source = NseCorporateActionsApi(self.client)
@@ -139,7 +139,10 @@ class LiveRunner:
             except Exception:                                   # noqa: BLE001 - keep the scheduler alive
                 log.exception("live bootstrap failed")
         prices_done_for = None
-        while not self.stop_flag.wait(self.interval):
+        while True:
+            self.status["next_poll"] = (datetime.now(IST) + timedelta(seconds=self.interval)).isoformat(timespec="seconds")
+            if self.stop_flag.wait(self.interval):
+                break
             now = datetime.now(IST)
             try:
                 self.poll(today_ist())

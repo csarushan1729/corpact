@@ -37,6 +37,7 @@ LABELS = {
 class Status(str, Enum):
     PENDING_CONFIRMATION = "PENDING_CONFIRMATION"  # one low-trust source only
     CONFIRMED = "CONFIRMED"                        # golden record is good to apply
+    AWAITING_APPROVAL = "AWAITING_APPROVAL"        # policy says a person must sign it off first
     PARTIALLY_APPLIED = "PARTIALLY_APPLIED"        # e.g. ex-date done, pay-date pending
     COMPLETED = "COMPLETED"
     EXCEPTION = "EXCEPTION"                        # conflict / missing data / failed check

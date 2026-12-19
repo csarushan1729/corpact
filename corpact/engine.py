@@ -33,6 +33,17 @@ from .money import D
 from .notify import Notification, Notifier
 
 PHASE_NAME = {"EX": "ex-date processing", "PAY": "payment"}
+
+# What may be applied automatically and what a person must approve first. Stored in kv
+# ("policy"), editable from the desk. An Engine without a policy applies everything (unit tests).
+DEFAULT_POLICY = {
+    "enabled": True,
+    "structural": ["MERGER", "SPIN_OFF", "RIGHTS_ISSUE", "REVERSE_SPLIT", "DELISTING", "STOCK_DIVIDEND"],
+    "special_dividends": True,          # special dividends always need sign-off
+    "max_dividend_yield_pct": 5,        # dividend bigger than this % of the last price needs sign-off
+    "late_days": 1,                     # ex-date passed more than N days ago: prices already moved
+    "max_auto_value": 5_000_000,        # holdings affected worth more than ₹ this need sign-off
+}
 FRIENDLY = {"positions": "position", "orders": "open order", "price_factors": "price-history adjustment",
             "cash": "cash balance", "securities": "security-master record", "entitlements": "entitlement",
             "symbol_history": "symbology record"}
@@ -271,6 +282,9 @@ class Engine:
                 action_needed=["Open the event and choose which source is correct (or enter the right value). "
                                "Nothing is applied until you decide."]))
             return
+        if tr.new_status == Status.CONFIRMED and not tr.was_applied and self.approval_reasons(ev) \
+                and not self._approved(ev):
+            return          # the approval request (sent by run) is the announcement for these
         if tr.created:
             if tr.new_status == Status.CONFIRMED:
                 status = "confirmed"
@@ -303,7 +317,7 @@ class Engine:
             return
         if tr.old_status == Status.ON_HOLD and tr.new_status == Status.CONFIRMED:
             self.notifier.send(Notification(
-                kind="ANNOUNCED", severity="info", event_id=ev.event_id, title=self._title(ev, "hold lifted"),
+                kind="RESUMED", severity="info", event_id=ev.event_id, title=self._title(ev, "hold lifted"),
                 summary=f"You re-applied {self.who(ev)[0]}'s {self.who(ev)[1]}.",
                 happened=[f"A person released the manual hold ({(ev.resolution or {}).get('note') or 'no note'})."],
                 impact=["Re-applying now from the current golden record; a fresh APPLIED message follows."]))
@@ -383,13 +397,16 @@ class Engine:
                 if only and r["event_id"] != only:
                     continue
                 ev = self.event(r["event_id"])
+                if not ev.phases_done:
+                    if self._outside_universe(ev):
+                        self._mark_not_held(ev)
+                        continue
+                    if self._needs_approval(ev, as_of):
+                        continue
                 for phase, due in HANDLERS[ev.type].phases(ev):
                     if phase in ev.phases_done:
                         continue
                     if not due or due > as_of:
-                        break
-                    if not ev.phases_done and self._outside_universe(ev):
-                        self._mark_not_held(ev)
                         break
                     res = self.apply_phase(ev, phase, late=due < as_of)
                     results.append(res)
@@ -399,6 +416,117 @@ class Engine:
             if not only:
                 self._alert_stuck(as_of)
         return results
+
+    # ------------------------------------------------------------------ approval policy
+    def policy(self) -> dict | None:
+        v = self.repo.get_kv("policy")
+        return json.loads(v) if v else None
+
+    def set_policy(self, changes: dict) -> dict:
+        cur = self.policy() or dict(DEFAULT_POLICY)
+        for k, v in changes.items():
+            if k not in DEFAULT_POLICY:
+                raise ValueError(f"unknown rule {k}")
+            if k == "structural" and not set(v) <= {t.value for t in CAType}:
+                raise ValueError("unknown corporate action type in structural")
+            cur[k] = v
+        self.repo.set_kv("policy", json.dumps(cur))
+        return cur
+
+    def exposure(self, ev: Event) -> float:
+        """Market value of all holdings in the security, at the latest close."""
+        q = self.repo.one("SELECT COALESCE(sum(CAST(quantity AS REAL)), 0) q FROM positions WHERE isin=?", ev.isin)["q"]
+        pc = self.repo.one("SELECT close FROM prices WHERE isin=? ORDER BY date DESC LIMIT 1", ev.isin)
+        return float(q) * float(pc["close"]) if pc else 0.0
+
+    def approval_reasons(self, ev: Event, as_of: str | None = None) -> list[str]:
+        pol = self.policy()
+        if not pol or not pol.get("enabled"):
+            return []
+        as_of = as_of or self.today().isoformat()
+        out = []
+        if ev.ca_type in pol.get("structural", []):
+            out.append(f"{LABELS[ev.type]}s change what holders own, so a person signs them off")
+        if ev.type == CAType.CASH_DIVIDEND:
+            if pol.get("special_dividends") and str(ev.terms.get("special", "")).lower() in ("1", "true"):
+                out.append("it is a special dividend")
+            pc = self.repo.prev_close(ev.isin, ev.ex_date or as_of)
+            if pc and ev.terms.get("amount") and pc[1] > 0:
+                y = float(D(ev.terms["amount"]) / pc[1] * 100)
+                if y > pol.get("max_dividend_yield_pct", 100):
+                    out.append(f"the dividend is {y:.1f}% of the share price (limit {pol['max_dividend_yield_pct']}%)")
+        if ev.ex_date and pol.get("late_days") is not None:
+            late = (date.fromisoformat(as_of) - date.fromisoformat(ev.ex_date)).days
+            if late > pol["late_days"]:
+                out.append(f"its ex-date was {late} days ago, so prices have already moved")
+        val = self.exposure(ev)
+        if val > pol.get("max_auto_value", float("inf")):
+            out.append(f"it affects holdings worth ₹{val / 1e5:,.1f} lakh (limit ₹{pol['max_auto_value'] / 1e5:,.0f} lakh)")
+        return out
+
+    def _approved(self, ev: Event) -> bool:
+        a = (ev.resolution or {}).get("approved")
+        return bool(a) and a.get("version") == ev.version
+
+    def _needs_approval(self, ev: Event, as_of: str) -> bool:
+        reasons = self.approval_reasons(ev, as_of)
+        if not reasons or self._approved(ev):
+            return False
+        self.conn.execute("UPDATE events SET status=?, updated_at=? WHERE event_id=?",
+                          (Status.AWAITING_APPROVAL, now_iso(), ev.event_id))
+        key = f"approval:{ev.event_id}:v{ev.version}"
+        if not self.repo.get_kv(key):
+            self.repo.set_kv(key, as_of)
+            co, act = self.who(ev)
+            again = (ev.resolution or {}).get("approved")
+            n = self.repo.one("SELECT source FROM notices WHERE event_id=? ORDER BY received_at DESC LIMIT 1", ev.event_id)
+            when = (f"before it is applied on {self._d(ev.ex_date)}" if (ev.ex_date or "") > as_of
+                    else "before it is applied")
+            self.notifier.send(Notification(
+                kind="APPROVAL", severity="warning", event_id=ev.event_id, title=self._title(ev, "needs approval"),
+                summary=(f"{co}'s {act} was corrected, so it needs your approval again {when}." if again else
+                         f"{source_name(n['source']) if n else 'A source'} announced {co}'s {act}. "
+                         f"It needs your approval {when}, because {reasons[0]}."),
+                happened=[f"{LABELS[ev.type]} for {co}: {self._dates(ev)}."],
+                impact=[f"Waiting for approval because {r}." for r in reasons] +
+                       ["Nothing is changed until someone approves it."],
+                action_needed=["Open it, check the preview of what will change, then approve or reject."]))
+        return True
+
+    def approve(self, event_id: str, note: str = "", by: str = "ops") -> str:
+        with self.lock:
+            ev = self.event(event_id)
+            if ev.status not in (Status.AWAITING_APPROVAL, Status.ON_HOLD):
+                raise ValueError(f"nothing to approve: it is {ev.status}")
+            res = {k: v for k, v in (ev.resolution or {}).items() if k not in ("hold", "rejected")}
+            res["approved"] = {"version": ev.version, "note": note, "by": by, "at": now_iso()}
+            self.conn.execute("UPDATE events SET status=?, resolution=?, updated_at=? WHERE event_id=?",
+                              (Status.CONFIRMED, json.dumps(res), now_iso(), event_id))
+            ev = self.event(event_id)
+            co, act = self.who(ev)
+            self.notifier.send(Notification(
+                kind="APPROVED", severity="info", event_id=event_id, title=self._title(ev, "approved"),
+                summary=f"You approved {co}'s {act}" + (f" (“{note}”)" if note else "") + f". {self._when_text(ev)}",
+                happened=[f"Approved by {by}" + (f": {note}" if note else ".")]))
+            self.run(only=event_id)
+            return self.event(event_id).status
+
+    def reject(self, event_id: str, note: str = "", by: str = "ops") -> str:
+        with self.lock:
+            ev = self.event(event_id)
+            if ev.status != Status.AWAITING_APPROVAL:
+                raise ValueError(f"nothing to reject: it is {ev.status}")
+            keep = {k: v for k, v in (ev.resolution or {}).items() if k in ("source", "terms")}
+            self.conn.execute("UPDATE events SET status=?, resolution=?, updated_at=? WHERE event_id=?",
+                              (Status.ON_HOLD, json.dumps({**keep, "hold": True, "rejected": True, "note": note,
+                                                           "by": by}), now_iso(), event_id))
+            co, act = self.who(ev)
+            self.notifier.send(Notification(
+                kind="REJECTED", severity="warning", event_id=event_id, title=self._title(ev, "rejected"),
+                summary=f"You rejected {co}'s {act}" + (f" (“{note}”)" if note else "") +
+                        ". It will not be applied; you can still approve it later.",
+                happened=[f"Rejected by {by}" + (f": {note}" if note else ".")]))
+            return Status.ON_HOLD
 
     def _outside_universe(self, ev: Event) -> bool:
         """An exchange feed covers every listed security. If this one isn't in our security
@@ -432,8 +560,8 @@ class Engine:
             return self.event(event_id).status
 
     def _alert_stuck(self, as_of: str) -> None:
-        stuck = self.repo.rows("SELECT event_id, status FROM events WHERE status IN (?,?) AND ex_date <= ?",
-                               Status.PENDING_CONFIRMATION, Status.EXCEPTION, as_of)
+        stuck = self.repo.rows("SELECT event_id, status FROM events WHERE status IN (?,?,?) AND ex_date <= ?",
+                               Status.PENDING_CONFIRMATION, Status.EXCEPTION, Status.AWAITING_APPROVAL, as_of)
         for s in stuck:
             k = f"alert:{s['event_id']}:{s['status']}"
             if self.repo.get_kv(k):
@@ -445,7 +573,9 @@ class Engine:
             self.notifier.send(Notification(
                 kind="EXCEPTION", severity="critical", event_id=ev.event_id, title=self._title(ev, "ex-date reached, NOT applied"),
                 summary=(f"{self.who(ev)[0]}'s {self.who(ev)[1]} reached its ex-date ({self._d(ev.ex_date)}) but "
-                         + ("is still unconfirmed" if s["status"] == Status.PENDING_CONFIRMATION else "still needs your decision")
+                         + ("is still unconfirmed" if s["status"] == Status.PENDING_CONFIRMATION else
+                            "is still waiting for approval" if s["status"] == Status.AWAITING_APPROVAL else
+                            "still needs your decision")
                          + ". Holdings and prices are not adjusted yet."),
                 happened=[f"Ex-date {ev.ex_date} has arrived but the event is {why}."],
                 impact=[f"{len(self.repo.positions(ev.isin))} positions, {len(self.repo.open_orders(ev.isin))} open orders "
@@ -702,7 +832,10 @@ class Engine:
                 note: str = "") -> Transition:
         """Ops decision for an EXCEPTION: trust `source`, and/or set field values explicitly."""
         with self.lock:
+            prev = (self.event(event_id).resolution or {})
             res = {"source": source, "terms": terms or {}, "note": note, "at": now_iso()}
+            if prev.get("approved"):
+                res["approved"] = prev["approved"]
             self.conn.execute("UPDATE events SET resolution=? WHERE event_id=?", (json.dumps(res), event_id))
             self.conn.execute("BEGIN IMMEDIATE")
             try:

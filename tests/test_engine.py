@@ -169,3 +169,40 @@ def test_change_decision_before_and_after_application(eng):
     assert g() == 800 * 42 and eng.event(eid).status == "PARTIALLY_APPLIED"
     kinds = [r["kind"] for r in eng.repo.rows("SELECT kind FROM notifications ORDER BY id")][-3:]
     assert kinds == ["REVERSED", "AMENDED", "APPLIED"]
+
+
+
+def test_approval_policy_gates_and_correction_needs_reapproval(eng):
+    eng.set_policy({})                                            # default rules
+    t = {"acquirer_isin": "INE092T01019", "ratio_new": "155", "ratio_old": "100", "cash_per_share": "0"}
+    eng.submit(notice("CUSTODIAN_MT564", 1, "m", "MERGER", "INE043D01016", "2026-12-24", t))
+    eid = eng.repo.one("SELECT event_id FROM events")["event_id"]
+    eng.run()
+    assert eng.event(eid).status == "AWAITING_APPROVAL"         # structural -> needs a person, ahead of time
+    msg = eng.repo.one("SELECT * FROM notifications WHERE kind='APPROVAL'")
+    assert "needs your approval before it is applied on 24 Dec 2026" in msg["body"]
+    assert not eng.repo.rows("SELECT 1 FROM notifications WHERE kind='ANNOUNCED'")   # no misleading "automatic"
+    eng.approve(eid, "checked the scheme")
+    assert eng.event(eid).status == "CONFIRMED"
+    eng.set_clock(date(2026, 12, 24))
+    eng.run()
+    assert eng.event(eid).status == "COMPLETED"
+    # a correction after application: undone, then waits for approval again
+    eng.submit(notice("CUSTODIAN_MT564", 1, "m", "MERGER", "INE043D01016", "2026-12-24",
+                      {**t, "ratio_new": "160"}, function="AMEND", received="2026-12-24T12:00"))
+    assert eng.event(eid).status == "AWAITING_APPROVAL"
+    assert eng.repo.one("SELECT quantity FROM positions WHERE account_id='ALPHA_FUND' AND isin='INE043D01016'")
+    body = eng.repo.one("SELECT body FROM notifications WHERE kind='APPROVAL' ORDER BY id DESC")["body"]
+    assert "corrected, so it needs your approval again" in body
+    eng.approve(eid, "new ratio confirmed")
+    assert eng.event(eid).status == "COMPLETED"
+
+
+def test_routine_action_is_automatic_under_policy(eng):
+    eng.set_policy({})
+    eng.submit(notice(ca_type="BONUS_ISSUE", isin="INE002A01018", ex="2026-12-22",
+                      terms={"ratio_new": "1", "ratio_old": "1"}))
+    eng.set_clock(date(2026, 12, 22))
+    eng.run()
+    assert eng.repo.one("SELECT status FROM events")["status"] == "COMPLETED"
+    assert not eng.repo.rows("SELECT 1 FROM notifications WHERE kind='APPROVAL'")

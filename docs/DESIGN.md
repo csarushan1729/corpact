@@ -24,7 +24,11 @@ flowchart LR
 ## Event lifecycle
 
 ```
-PENDING_CONFIRMATION ──(2nd source / tier-1)──► CONFIRMED ──ex-date──► PARTIALLY_APPLIED ──pay-date──► COMPLETED
+PENDING_CONFIRMATION ──(2nd source / tier-1)──► CONFIRMED ──(policy: routine)──► applied on its dates
+                                                    │
+                                                    └─(policy: needs a person)──► AWAITING_APPROVAL ─approve─► CONFIRMED
+                                                                                         └─reject─► ON_HOLD (approve later)
+CONFIRMED ──ex-date──► PARTIALLY_APPLIED ──pay-date──► COMPLETED ──undo──► ON_HOLD ──apply again──► CONFIRMED
         │                                           │                         │
         └──(conflict)──► EXCEPTION ◄──(failed check / conflict)───────────────┘
                             │  ops resolve
@@ -70,6 +74,15 @@ critical alert, once.
 **Reversal after later activity.** If a position was traded after the event, an exact restore would erase the trade. For
 additive fields (quantity, cost, cash, shares outstanding), only this event's delta is removed, with a warning. For
 everything else, the conflict is reported and the field is left alone.
+
+## Approval policy
+
+The policy is checked in `Engine.run()` *before* the first phase of an event, never in the middle. A half-applied
+action is never paused for approval. An approval stores the event version it was given for, so an amendment
+(new version) is not covered by the old approval and asks again. Reasons are computed when needed from the
+golden record and the current book (exposure = affected quantity × last close), so changing a rule takes effect
+for everything not yet applied. The scripted demo (`app.step`) auto-approves to stay deterministic; the dashboard
+leaves that to the person.
 
 ## Integration design
 
